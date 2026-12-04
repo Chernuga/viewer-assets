@@ -170,6 +170,9 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BlockOverlay, createOverlayCanvas } from './viewer/engine.js';
+import { CameraEngine } from './viewer/movement/camera.js';
+import { LookEngine } from './viewer/movement/input.js';
+import { MovementEngine } from './viewer/movement/movement.js';
 
 const errorOverlay = document.getElementById('errorOverlay');
 function showError(msg) { errorOverlay.style.display = 'block'; errorOverlay.textContent += msg + '\n'; }
@@ -3201,7 +3204,6 @@ async function build() {
  * All simulation runs at 20 ticks/second with render interpolation.
  */
 
-const TICK_SECONDS = 0.05;
 const PLAYER_HALF_WIDTH = 0.3;
 const PLAYER_HEIGHT = 1.8;
 const PLAYER_SNEAK_HEIGHT = 1.5;
@@ -3261,6 +3263,17 @@ const player = {
   walkPhase: 0,
 };
 
+const lookEngine = new LookEngine();
+const cameraEngine = new CameraEngine(camera, {
+  baseFov: 70,
+  depthFar: 5000,
+  isVisualBlockWorld: (x, y, z) => {
+    const id = blockIdAtWorld(x, y, z);
+    return !!id && id !== 'minecraft:air';
+  },
+});
+const movementEngine = new MovementEngine({ walkingSpeed: 0.1 });
+
 const playerInput = {
   forward: false, back: false, left: false, right: false,
   jump: false, sneak: false, sprint: false,
@@ -3275,7 +3288,6 @@ let pointerLocked = false;
 let ignoreFirstMouseMove = false;
 const MAX_MOUSE_STEP = 120;
 let keyboardLockActive = false;
-let physicsAccumulator = 0;
 let hudRefreshTimer = 0;
 
 const _camPos = new THREE.Vector3();
@@ -3750,16 +3762,10 @@ function physicsTick() {
       speedMul;
   } else {
     horizontalDrag = AIR_DRAG;
-    accel = player.sprinting ? 0.026 : 0.02;
+    accel = movementEngine.airSpeedFor(player.sprinting);
   }
 
-  if (fwd || strafe) {
-    const inputLength = Math.max(1, Math.hypot(fwd, strafe));
-    const scale = accel / inputLength;
-    const sinYaw = Math.sin(player.yaw), cosYaw = Math.cos(player.yaw);
-    player.vel.x += (-sinYaw * fwd + cosYaw * strafe) * scale;
-    player.vel.z += (-cosYaw * fwd - sinYaw * strafe) * scale;
-  }
+  movementEngine.accelerate(player, strafe, fwd, accel);
   if (inWeb) {
     player.vel.x *= 0.25;
     player.vel.z *= 0.25;
@@ -3785,11 +3791,7 @@ function physicsTick() {
     if (jumpHeld) player.vel.y += FLY_VERTICAL_ACCEL;
     if (sneakHeld) player.vel.y -= FLY_VERTICAL_ACCEL;
   } else if ((!inWater || !player.swimming) && jumpHeld && player.onGround && player.jumpCooldown === 0) {
-    player.vel.y = JUMP_VELOCITY * (supportProps?.jump ?? 1);
-    if (player.sprinting) {
-      player.vel.x += -Math.sin(player.yaw) * SPRINT_JUMP_BOOST;
-      player.vel.z += -Math.cos(player.yaw) * SPRINT_JUMP_BOOST;
-    }
+    movementEngine.jump(player, supportProps?.jump ?? 1);
     player.jumpCooldown = JUMP_COOLDOWN_TICKS;
   } else if (climbable && !player.flying && sneakHeld) {
     player.vel.y = Math.min(player.vel.y, -0.15);
@@ -3878,24 +3880,22 @@ function physicsTick() {
 
   // Horizontal collisions must not cancel sprint: sliding along a wall keeps
   // the sprint state (and FOV) until forward is released or sneak is held.
+  cameraEngine.tick(player, {
+    flying: player.flying,
+    sprinting: player.sprinting,
+    inWater: player.inWater,
+    inLava: player.inLava,
+  });
 }
 
 function updatePlayer(delta) {
-  physicsAccumulator += Math.min(delta, 0.25);
-  let steps = 0;
-  while (physicsAccumulator >= TICK_SECONDS && steps < 10) {
-    physicsTick();
-    physicsAccumulator -= TICK_SECONDS;
-    steps++;
-  }
-  if (steps === 10) physicsAccumulator = 0;
+  const sim = movementEngine.clock.advance(performance.now(), physicsTick);
+  const alpha = sim.partial;
 
-  const alpha = Math.min(1, physicsAccumulator / TICK_SECONDS);
-  // Smooth the crouch transition at render rate; doing it per tick made the
-  // camera drop in visible 20 Hz steps.
-  const targetEye = player.swimming ? EYE_HEIGHT_SWIM
+  // Player.eyeHeight is the target pose eye height. CameraEngine performs the
+  // documented per-tick 0.5 smoothing and per-frame interpolation.
+  player.eyeHeight = player.swimming ? EYE_HEIGHT_SWIM
     : player.sneaking ? EYE_HEIGHT_SNEAK : EYE_HEIGHT;
-  player.eyeHeight += (targetEye - player.eyeHeight) * (1 - Math.exp(-EYE_SMOOTH_RATE * delta));
   _camPos.lerpVectors(player.prevPos, player.pos, alpha);
 
   if (playerAvatar) {
@@ -3918,28 +3918,9 @@ function updatePlayer(delta) {
     playerAvatar.visible = thirdPersonView !== 0 && cameraMode === 'creative';
   }
 
-  const eye = new THREE.Vector3(_camPos.x, _camPos.y + player.eyeHeight, _camPos.z);
-  if (thirdPersonView !== 0 && cameraMode === 'creative') {
-    const forward = new THREE.Vector3(
-      -Math.sin(player.yaw) * Math.cos(player.pitch),
-      Math.sin(player.pitch),
-      -Math.cos(player.yaw) * Math.cos(player.pitch));
-    const distance = 3.5;
-    const offset = forward.clone().multiplyScalar(thirdPersonView === 1 ? -distance : distance);
-    camera.position.copy(eye).add(offset);
-    camera.lookAt(eye);
-  } else {
-    camera.position.copy(eye);
-    camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
-  }
-
-  const baseFov = CONFIG.player?.fov ?? 70;
-  const targetFov = baseFov * (player.flying ? 1.1 : 1) * (player.sprinting ? 1.15 : 1);
-  player.fov += (targetFov - player.fov) * Math.min(1, delta * 12);
-  if (Math.abs(camera.fov - player.fov) > 0.01) {
-    camera.fov = player.fov;
-    camera.updateProjectionMatrix();
-  }
+  cameraEngine.setThirdPerson(thirdPersonView);
+  cameraEngine.update(player, alpha);
+  player.fov = camera.fov;
 
   hudRefreshTimer += delta;
   if (hudRefreshTimer > 0.1) {
@@ -4069,6 +4050,8 @@ function setCameraMode(mode, requestLock = true) {
     player.inPowder = false;
     player.height = PLAYER_HEIGHT;
     player.eyeHeight = EYE_HEIGHT;
+    cameraEngine.eyeHeight = EYE_HEIGHT;
+    cameraEngine.eyeHeightOld = EYE_HEIGHT;
     player.flying = CONFIG.player?.startFlying !== false;
     unstuckPlayer();
   }
@@ -4076,7 +4059,7 @@ function setCameraMode(mode, requestLock = true) {
   cameraMode = mode;
   localStorage.setItem(PLAYER_MODE_KEY, mode);
   clearPlayerInput();
-  physicsAccumulator = 0;
+  movementEngine.resetClock();
 
   const btn = document.getElementById('cameraBtn');
   const crosshair = document.getElementById('crosshair');
@@ -4106,6 +4089,8 @@ function setCameraMode(mode, requestLock = true) {
     const baseFov = CONFIG.player?.fov ?? 70;
     player.fov = baseFov;
     camera.fov = baseFov;
+    camera.near = 0.1;
+    camera.far = 5000;
     camera.updateProjectionMatrix();
   }
   updateHud();
@@ -5204,6 +5189,7 @@ function setBaseFov(value, persist = true) {
   if (!CONFIG.player) CONFIG.player = {};
   CONFIG.player.fov = fov;
   updateFovUi(fov);
+  if (typeof cameraEngine !== 'undefined') cameraEngine.setBaseFov(fov);
   if (persist) localStorage.setItem(FOV_STORAGE_KEY, String(fov));
   if (cameraMode !== 'creative') {
     player.fov = fov;
@@ -5218,6 +5204,7 @@ function initPlayerController() {
   const fov = Number.isFinite(savedFov) ? savedFov : (cfg.fov ?? 70);
   player.fov = fov;
   setBaseFov(fov, false);
+  cameraEngine.setBaseFov(fov);
   camera.fov = player.fov;
   camera.updateProjectionMatrix();
 
@@ -5229,6 +5216,9 @@ function initPlayerController() {
   const mode = saved === 'orbit' ? 'orbit' : 'creative';
   cameraMode = mode === 'creative' ? 'orbit' : 'creative'; // force the switch path
   setCameraMode(mode, false);
+  movementEngine.resetClock();
+  cameraEngine.eyeHeight = player.eyeHeight;
+  cameraEngine.eyeHeightOld = player.eyeHeight;
 }
 
 window.addEventListener('keydown', (e) => {
@@ -5332,12 +5322,7 @@ document.addEventListener('mousemove', (e) => {
   const movementX = Math.max(-MAX_MOUSE_STEP, Math.min(MAX_MOUSE_STEP, e.movementX || 0));
   const movementY = Math.max(-MAX_MOUSE_STEP, Math.min(MAX_MOUSE_STEP, e.movementY || 0));
   const sensitivity = CONFIG.player?.mouseSensitivity ?? 0.5;
-  const f = sensitivity * 0.6 + 0.2;
-  const degreesPerPixel = f * f * f * 8 * 0.15;
-  player.yaw -= THREE.MathUtils.degToRad(movementX * degreesPerPixel);
-  player.pitch -= THREE.MathUtils.degToRad(movementY * degreesPerPixel);
-  const limit = Math.PI / 2 - 0.001;
-  player.pitch = Math.max(-limit, Math.min(limit, player.pitch));
+  lookEngine.turn(player, movementX, movementY, sensitivity);
 });
 
 document.addEventListener('pointerlockchange', () => {
@@ -5464,12 +5449,8 @@ canvas.addEventListener('pointermove', (e) => {
   lookX = e.clientX;
   lookY = e.clientY;
   const sensitivity = CONFIG.player?.mouseSensitivity ?? 0.5;
-  const f = sensitivity * 0.6 + 0.2;
-  const degPerPixel = f * f * f * 8 * 0.15 * 2.5;
-  player.yaw -= THREE.MathUtils.degToRad(dx * degPerPixel);
-  player.pitch -= THREE.MathUtils.degToRad(dy * degPerPixel);
-  const limit = Math.PI / 2 - 0.001;
-  player.pitch = Math.max(-limit, Math.min(limit, player.pitch));
+  // Touch drag is 2.5x the mouse delta before the same documented look path.
+  lookEngine.turn(player, dx * 2.5, dy * 2.5, sensitivity);
 });
 
 function releaseLook(e) {
@@ -6499,9 +6480,15 @@ window.__setPlayerView = (x, y, z, yaw, pitch) => {
 };
 window.setThirdPersonView = (view) => {
   thirdPersonView = ((Number(view) % 3) + 3) % 3;
+  cameraEngine.setThirdPerson(thirdPersonView);
   if (playerAvatar) playerAvatar.visible = thirdPersonView !== 0;
   return thirdPersonView;
 };
+window.__cameraEngine = cameraEngine;
+window.__movementEngine = movementEngine;
+window.__player = player;
+window.__cameraMode = () => cameraMode;
+window.__lookEngine = lookEngine;
 window.__testMove = (x, y, z, dx, dz, vy = 0) => {
   player.pos.set(x, y, z);
   player.prevPos.copy(player.pos);

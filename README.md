@@ -46,6 +46,26 @@ default comes from `viewer/config.json` -> `render.heightMap`.
 6. Everything is surface shading only. Block geometry is not displaced or
    tessellated; there is no real height.
 
+## Movement & camera engines
+
+The creative controller now uses the movement/camera engines under
+`viewer/movement/`, built from the updated 26.3 movement documentation:
+
+- `camera.js` — `Camera`-style eye-height/FOV smoothing, 4.0 block third-person
+  boom, 8-ray `getMaxZoom` visual clip, front/back view, fluid FOV.
+- `timer.js` — exact `Timer.advanceGameTime` residual plus a 20 TPS / 10-tick
+  catch-up movement clock.
+- `input.js` — documented mouse sensitivity (`f = sensitivity*0.6+0.2`,
+  `f^3*8*0.15` degrees/pixel) and normalized move vector.
+- `movement.js` — yaw-rotated input acceleration, sprint jump impulse, air
+  speeds and the tick clock.
+
+The old collision, step-up, fluid, climbing and builder code remains in
+`index.html`; the engines now drive its tick scheduling, input acceleration,
+jump, look, eye/FOV smoothing and third-person camera. `F5` still cycles
+first/back/front, `window.__cameraEngine` and `window.__movementEngine` expose
+the engines for diagnostics.
+
 ## How RTX / deferred renderers use heightmaps
 
 The reference implementation is Minecraft RTX. A PBR texture set may contain a

@@ -1,0 +1,38 @@
+const PITCH_LIMIT = Math.PI / 2 - 0.001;
+
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+/**
+ * Mouse sensitivity from MouseHandler: f = sensitivity*0.6+0.2,
+ * sensitivity modifier = f^3*8. Entity.turn receives those deltas and scales
+ * by 0.15 degrees per unit before applying them to the view rotation.
+ */
+export class LookEngine {
+  constructor() {
+    this.maxStep = 120;
+  }
+
+  degreesPerPixel(sensitivity = 0.5) {
+    const f = sensitivity * 0.6 + 0.2;
+    return f * f * f * 8 * 0.15;
+  }
+
+  /** Applies a pointer-lock mouse delta to the old viewer's player state. */
+  turn(player, movementX, movementY, sensitivity = 0.5) {
+    const dx = clamp(Number(movementX) || 0, -this.maxStep, this.maxStep);
+    const dy = clamp(Number(movementY) || 0, -this.maxStep, this.maxStep);
+    const scale = this.degreesPerPixel(sensitivity);
+    player.yaw -= dx * scale;
+    player.pitch = clamp(player.pitch - dy * scale, -PITCH_LIMIT, PITCH_LIMIT);
+    return { dx, dy };
+  }
+}
+
+/** KeyboardInput.tick's normalized move vector. */
+export function calculateMoveVector(forward, backward, left, right) {
+  const f = (forward ? 1 : 0) - (backward ? 1 : 0);
+  const s = (right ? 1 : 0) - (left ? 1 : 0);
+  const length = Math.hypot(s, f);
+  if (length === 0) return { x: 0, y: 0 };
+  return { x: s / length, y: f / length };
+}

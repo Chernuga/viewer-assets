@@ -47,6 +47,23 @@ Screenshots captured at scale 1, 2 and 3:
 - `C:\Users\save_\AppData\Local\Temp\mcv\canvas_scale2.png`
 - `C:\Users\save_\AppData\Local\Temp\mcv\canvas_scale3.png`
 
+## Movement/camera engine QA
+
+Browser QA against `http://127.0.0.1:8210/index.html` after applying the
+engines:
+
+- page loaded with `window.__viewerReady === true` and no `window.__loadError`
+- eye smoothing: sneaking target `1.27`, camera eye reached `1.27004`; after
+  release it moved back toward `1.62` (`1.60906`)
+- sprint modifier: `1.14996`, camera FOV `80.4966` at base 70
+- third-person boom: distance `4.0` without obstruction; `2.0` when a stone
+  wall sat behind the player
+- front/back third person screenshots rendered the avatar from the expected
+  side
+- input test: 1 second of forward flight advanced from `z=6.00` to `z=0.24`
+- `window.__cameraEngine`, `window.__movementEngine` and `window.__lookEngine`
+  are exposed for diagnostics
+
 ## Reference client
 
 A real Minecraft 26.3 client was launched against a local flat creative server and connected successfully using the NVIDIA renderer. It was not a browser approximation.
