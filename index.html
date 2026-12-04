@@ -316,16 +316,22 @@ camera.position.set(6, 6, 6);
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 3.0));
 
+// Temporary comparison switch: add ?legacy-transparency=1 to use the
+// pre-overlay Three.js painter-sorted transparency path for honey/slime.
+const LEGACY_TRANSPARENCY = new URLSearchParams(location.search).has('legacy-transparency');
 let blockOverlay = null;
-try {
-  const engineCanvas = createOverlayCanvas(viewerEl);
-  blockOverlay = new BlockOverlay(engineCanvas);
-  blockOverlay.resize(initialWidth, initialHeight);
-  window.__blockOverlay = blockOverlay;
-} catch (err) {
-  console.warn('Custom WebGL2 block renderer unavailable:', err);
-  blockOverlay = null;
+if (!LEGACY_TRANSPARENCY) {
+  try {
+    const engineCanvas = createOverlayCanvas(viewerEl);
+    blockOverlay = new BlockOverlay(engineCanvas);
+    blockOverlay.resize(initialWidth, initialHeight);
+    window.__blockOverlay = blockOverlay;
+  } catch (err) {
+    console.warn('Custom WebGL2 block renderer unavailable:', err);
+    blockOverlay = null;
+  }
 }
+window.__transparencyMode = LEGACY_TRANSPARENCY ? 'legacy-three' : 'custom-oit';
 
 let lastFitW = 0, lastFitH = 0;
 function fitViewer() {

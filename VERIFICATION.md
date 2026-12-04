@@ -53,6 +53,7 @@ Browser QA against `http://127.0.0.1:8210/index.html` after applying the
 engines:
 
 - page loaded with `window.__viewerReady === true` and no `window.__loadError`
+- `?legacy-transparency=1` reports `window.__transparencyMode === 'legacy-three'` and renders the honey/slime A/B scene; default reports `custom-oit`
 - look: 100 px at sensitivity 0.5 produces `-0.261799` rad (`-15°`), matching `f^3*8*0.15` degrees/pixel
 - eye smoothing: sneaking target `1.27`, camera eye reached `1.27004`; after
   release it moved back toward `1.62` (`1.60906`)
