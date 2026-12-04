@@ -46,20 +46,6 @@ default comes from `viewer/config.json` -> `render.heightMap`.
 6. Everything is surface shading only. Block geometry is not displaced or
    tessellated; there is no real height.
 
-## Temporary legacy transparency comparison
-
-The custom WebGL2 translucent overlay is still the default. For a temporary
-A/B comparison of the pre-overlay honey/slime path, add:
-
-```text
-http://127.0.0.1:8210/index.html?legacy-transparency=1
-```
-
-That query skips `BlockOverlay`, so `index.html` emits the per-block Three.js
-translucent meshes again and the painter-sorted legacy path renders
-honey/slime. Remove the parameter to return to the custom OIT renderer.
-`window.__transparencyMode` reports `legacy-three` or `custom-oit`.
-
 ## Movement & camera engines
 
 The creative controller now uses the movement/camera engines under
