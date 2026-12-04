@@ -17,13 +17,15 @@ export class LookEngine {
     return f * f * f * 8 * 0.15;
   }
 
-  /** Applies a pointer-lock mouse delta to the old viewer's player state. */
+  /** Applies a pointer-lock mouse delta to the old viewer's player state.
+   *  The player stores yaw/pitch in radians, so the documented per-pixel
+   *  degrees are converted before being applied. */
   turn(player, movementX, movementY, sensitivity = 0.5) {
     const dx = clamp(Number(movementX) || 0, -this.maxStep, this.maxStep);
     const dy = clamp(Number(movementY) || 0, -this.maxStep, this.maxStep);
-    const scale = this.degreesPerPixel(sensitivity);
-    player.yaw -= dx * scale;
-    player.pitch = clamp(player.pitch - dy * scale, -PITCH_LIMIT, PITCH_LIMIT);
+    const radiansPerPixel = this.degreesPerPixel(sensitivity) * Math.PI / 180;
+    player.yaw -= dx * radiansPerPixel;
+    player.pitch = clamp(player.pitch - dy * radiansPerPixel, -PITCH_LIMIT, PITCH_LIMIT);
     return { dx, dy };
   }
 }
