@@ -58,8 +58,10 @@ Implemented from `movement/docs/15-SWIM-LOOK-TRACE.md`:
 - `m = 0.085` when `lookY < -0.2`, otherwise `0.06`.
 - assist only when looking down/level, jumping, or the block at `y + 0.9` is
   water.
-- water jumps/sneaks no longer add the old `±0.04` impulse; Space participates
-  through the look-assist condition instead.
+- `LivingEntity.aiStep`/`LocalPlayer.goDownInWater` still add the basic water
+  `+0.04` Space / `-0.04` Shift impulses. These are separate from and happen
+  before the swimming look assist; Space also enables the look assist while
+  submerged.
 - water drag/depth rules are unchanged.
 - `jumpOutOfFluid`: a horizontal collision with room above sets `vel.y = 0.3`.
 - horizontal movement remains WASD relative to yaw only.

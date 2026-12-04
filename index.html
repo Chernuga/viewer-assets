@@ -3808,8 +3808,11 @@ function physicsTick() {
   const wasOnGround = player.onGround;
   const preMoveVy = player.vel.y;
 
-  if (inLava && !player.flying) {
-    // Legacy lava swim ascent/descent. Water swimming is look-driven below.
+  if ((inWater || inLava) && !player.flying) {
+    // LivingEntity.aiStep's jumpInLiquid adds 0.04 while holding jump, and
+    // LocalPlayer.goDownInWater adds -0.04 while holding shift. These are
+    // separate from the swimming look assist below and also apply when the
+    // player is not in the swimming pose.
     if (jumpHeld) player.vel.y += 0.04;
     if (sneakHeld) player.vel.y -= 0.04;
   }
@@ -6505,6 +6508,7 @@ window.setThirdPersonView = (view) => {
 window.__cameraEngine = cameraEngine;
 window.__movementEngine = movementEngine;
 window.__player = player;
+window.__playerInput = playerInput;
 window.__cameraMode = () => cameraMode;
 window.__lookEngine = lookEngine;
 window.__testMove = (x, y, z, dx, dz, vy = 0) => {
