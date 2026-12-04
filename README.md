@@ -62,6 +62,9 @@ Implemented from `movement/docs/15-SWIM-LOOK-TRACE.md`:
   `+0.04` Space / `-0.04` Shift impulses. These are separate from and happen
   before the swimming look assist; Space also enables the look assist while
   submerged.
+- Shift while already swimming is treated as a dive input: the crouch pose is
+  suppressed, the swim pose and sprint state remain, and `goDownInWater` sinks
+  the player.
 - water drag/depth rules are unchanged.
 - `jumpOutOfFluid`: a horizontal collision with room above sets `vel.y = 0.3`.
 - horizontal movement remains WASD relative to yaw only.

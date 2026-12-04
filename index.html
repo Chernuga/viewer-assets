@@ -3670,8 +3670,12 @@ function physicsTick() {
   if (playerInput.sprint && rawFwd > 0.8 && !player.sneaking) player.sprinting = true;
   if (player.sprinting && rawFwd < 0.8) { player.sprinting = false; player.sprintLatch = false; }
 
-  const wantSneak = sneakHeld && !player.flying;
-  if (wantSneak && !player.sneaking) {
+  // Shift while already swimming is a dive input, not the crouch pose. Keep
+  // the swim pose and sprint state so Entity.updateSwimming does not cancel.
+  const wantSneak = sneakHeld && !player.flying && !player.swimming;
+  if (player.swimming) {
+    player.sneaking = false;
+  } else if (wantSneak && !player.sneaking) {
     player.sneaking = true;
     player.height = PLAYER_SNEAK_HEIGHT;
   } else if (!wantSneak && player.sneaking) {

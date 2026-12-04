@@ -54,6 +54,7 @@ engines:
 
 - page loaded with `window.__viewerReady === true` and no `window.__loadError`
 - swimming: looking straight up and holding W+Ctrl raised the player to `y=3.051`; looking straight down reached the pool floor
+- shift while swimming: player stayed `swimming=true`, `height=0.6`, `sprinting=true`; y fell from `1.000` to `-0.083` (`vy=-0.114`) and `sneaking=false`
 - non-swimming water: Space raised the player from y=1.000 to y=2.469; Shift sank to y=-0.424 (500 ms each)
 - swim formula: pitch `-0.5`, fluid at head → `v=-0.04075117078135726`, exactly `sin(-0.5)*0.085`
 - swim assist suppressed above water when looking up and not jumping (`v=0`), and active when jumping (`v=0.0287655`)
