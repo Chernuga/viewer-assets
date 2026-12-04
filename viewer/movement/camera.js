@@ -30,6 +30,8 @@ export class CameraEngine {
     this.fovModifier = 1;
     this.oldFovModifier = 1;
     this.depthFar = options.depthFar ?? 1000;
+    this.fovEffectScale = options.fovEffectScale ?? 1;
+    this.getFluidAt = options.getFluidAt || (() => null);
     this._base = new THREE.Vector3();
     this._eye = new THREE.Vector3();
     this._forward = new THREE.Vector3();
@@ -62,7 +64,6 @@ export class CameraEngine {
     this.oldFovModifier = this.fovModifier;
     this.fovModifier += (target - this.fovModifier) * FOV_SMOOTH;
     this.fovModifier = clamp(this.fovModifier, 0.1, 1.5);
-    this.fluid = flags.inWater ? 'water' : flags.inLava ? 'lava' : null;
   }
 
   /**
@@ -97,10 +98,15 @@ export class CameraEngine {
       this.camera.lookAt(this._eye);
     }
 
-    // Projection / FOV. The camera source applies the fluid FOV factor after
-    // the interpolated modifier.
+    // Projection / FOV. Camera.getFluidInCamera looks at the camera position,
+    // not the player's body/hitbox, so the medium is sampled here after the
+    // third-person offset has been applied.
     let fov = this.baseFov * lerp(partial, this.oldFovModifier, this.fovModifier);
-    if (this.fluid === 'water' || this.fluid === 'lava') fov *= 0.85714287;
+    const fluid = this.getFluidAt(
+      this.camera.position.x, this.camera.position.y, this.camera.position.z);
+    if (fluid === 'water' || fluid === 'lava') {
+      fov *= lerp(this.fovEffectScale, 1.0, 0.85714287);
+    }
     if (Math.abs(this.camera.fov - fov) > 0.001) {
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();

@@ -170,7 +170,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BlockOverlay, createOverlayCanvas } from './viewer/engine.js';
-import { CameraEngine } from './viewer/movement/camera.js';
+import { CameraEngine } from './viewer/movement/camera.js?v=2';
 import { LookEngine } from './viewer/movement/input.js?v=2';
 import { MovementEngine } from './viewer/movement/movement.js?v=2';
 
@@ -3270,6 +3270,12 @@ const cameraEngine = new CameraEngine(camera, {
   isVisualBlockWorld: (x, y, z) => {
     const id = blockIdAtWorld(x, y, z);
     return !!id && id !== 'minecraft:air';
+  },
+  // Camera.getFluidInCamera: sample the camera/eye position, not the body.
+  getFluidAt: (x, y, z) => {
+    if (isWaterAtWorld(x, y, z)) return 'water';
+    if (isLavaAtWorld(x, y, z)) return 'lava';
+    return null;
   },
 });
 const movementEngine = new MovementEngine({ walkingSpeed: 0.1 });

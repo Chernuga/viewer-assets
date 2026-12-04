@@ -75,7 +75,8 @@ The creative controller now uses the movement/camera engines under
 `viewer/movement/`, built from the updated 26.3 movement documentation:
 
 - `camera.js` — `Camera`-style eye-height/FOV smoothing, 4.0 block third-person
-  boom, 8-ray `getMaxZoom` visual clip, front/back view, fluid FOV.
+  boom, 8-ray `getMaxZoom` visual clip, front/back view, and fluid FOV sampled
+  at the camera position rather than the player's body center.
 - `timer.js` — exact `Timer.advanceGameTime` residual plus a 20 TPS / 10-tick
   catch-up movement clock.
 - `input.js` — documented mouse sensitivity (`f = sensitivity*0.6+0.2`,

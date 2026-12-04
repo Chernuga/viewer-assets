@@ -53,6 +53,7 @@ Browser QA against `http://127.0.0.1:8210/index.html` after applying the
 engines:
 
 - page loaded with `window.__viewerReady === true` and no `window.__loadError`
+- fluid FOV sampling: a one-block pool with the player's body in water but eye above it kept FOV `70`; a three-block pool with the eye underwater applied the `0.85714287` factor (`60`)
 - swimming: looking straight up and holding W+Ctrl raised the player to `y=3.051`; looking straight down reached the pool floor
 - shift while swimming: player stayed `swimming=true`, `height=0.6`, `sprinting=true`; y fell from `1.000` to `-0.083` (`vy=-0.114`) and `sneaking=false`
 - non-swimming water: Space raised the player from y=1.000 to y=2.469; Shift sank to y=-0.424 (500 ms each)
