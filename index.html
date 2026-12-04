@@ -172,7 +172,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BlockOverlay, createOverlayCanvas } from './viewer/engine.js';
 import { CameraEngine } from './viewer/movement/camera.js';
 import { LookEngine } from './viewer/movement/input.js?v=2';
-import { MovementEngine } from './viewer/movement/movement.js';
+import { MovementEngine } from './viewer/movement/movement.js?v=2';
 
 const errorOverlay = document.getElementById('errorOverlay');
 function showError(msg) { errorOverlay.style.display = 'block'; errorOverlay.textContent += msg + '\n'; }
@@ -3525,6 +3525,7 @@ function movePlayerHorizontal(axis) {
 
 function movePlayer() {
   player.yCollided = false;
+  player.collidedHorizontally = false;
 
   if (player.vel.y !== 0) {
     if (sweepPlayerAxis('y', player.vel.y)) {
@@ -3714,21 +3715,25 @@ function physicsTick() {
   const inHoney = bodyPropsList.some(p => p.class === 'HoneyBlock');
   const climbable = bodyPropsList.some(p => p.climbable || p.class === 'ScaffoldingBlock');
 
-  // Java only uses the swimming pose when swimming is actually requested,
-  // or when the head is submerged. Merely standing in shallow water must not
-  // shrink the hitbox and camera.
+  // Entity.updateSwimming: starting requires sprint + underwater + water at
+  // the feet block; continuing only requires sprint + isInWater. The pose is
+  // changed only when the flag changes so a head leaving the surface does not
+  // instantly cancel an existing swim.
   const headInWater = isWaterAtWorld(
     player.pos.x, player.pos.y + player.eyeHeight, player.pos.z);
-  const wantSwimming = inWater && !player.flying && player.sprinting && headInWater;
-  if (wantSwimming) {
+  const feetInWater = isWaterAtWorld(
+    player.pos.x, player.pos.y + 0.1, player.pos.z);
+  if (player.swimming) {
+    if (!(player.sprinting && inWater) || player.flying) {
+      player.swimming = false;
+      if (!playerCollidesAt(player.pos.x, player.pos.y, player.pos.z, PLAYER_HEIGHT)) {
+        player.height = PLAYER_HEIGHT;
+      }
+    }
+  } else if (!player.flying && player.sprinting && headInWater && feetInWater) {
     player.swimming = true;
     player.height = PLAYER_SWIM_HEIGHT;
     player.sneaking = false;
-  } else if (player.swimming) {
-    if (!playerCollidesAt(player.pos.x, player.pos.y, player.pos.z, PLAYER_HEIGHT)) {
-      player.swimming = false;
-      player.height = PLAYER_HEIGHT;
-    }
   }
   player.inWater = inWater;
   player.inLava = inLava;
@@ -3803,9 +3808,20 @@ function physicsTick() {
   const wasOnGround = player.onGround;
   const preMoveVy = player.vel.y;
 
-  if ((inWater || inLava) && !player.flying) {
+  if (inLava && !player.flying) {
+    // Legacy lava swim ascent/descent. Water swimming is look-driven below.
     if (jumpHeld) player.vel.y += 0.04;
     if (sneakHeld) player.vel.y -= 0.04;
+  }
+
+  // Player.travel: pull vertical velocity toward the Y component of the look
+  // vector. Only the swimming flag uses this path.
+  if (player.swimming && inWater && !player.flying) {
+    movementEngine.applySwimLook(player, {
+      jumping: jumpHeld,
+      fluidAtHead: isWaterAtWorld(
+        player.pos.x, player.pos.y + 1.0 - 0.1, player.pos.z),
+    });
   }
 
   movePlayer();
@@ -3818,6 +3834,8 @@ function physicsTick() {
     // non-sprinting entity gets the 1/16-gravity adjustment.
     player.vel.y *= 0.8;
     if (!player.sprinting && player.vel.y <= 0) player.vel.y -= GRAVITY / 16;
+    movementEngine.jumpOutOfFluid(player, (x, y, z) =>
+      playerCollidesAt(x, y, z));
   } else if (inLava) {
     // LivingEntity.travelInLava: shallow lava uses a different vertical drag,
     // then fluid-fall adjustment and lava gravity.

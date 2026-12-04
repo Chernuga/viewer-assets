@@ -49,6 +49,37 @@ export class MovementEngine {
     return sprinting ? this.sprintAirSpeed : this.airSpeed;
   }
 
+  /**
+   * Player.travel's swimming look assist. The old viewer stores pitch with the
+   * opposite sign to Minecraft xRot, so the vertical look component is
+   * +sin(pitch) rather than -sin(xRot).
+   *
+   * v += (lookY - v) * (lookY < -0.2 ? 0.085 : 0.06)
+   *
+   * It only runs while the swimming flag is set and the head-space probe is
+   * fluid (or the player is jumping / looking down or level).
+   */
+  applySwimLook(player, flag = {}) {
+    if (!player.swimming || player.flying) return 0;
+    const lookY = Math.sin(player.pitch);
+    const multiplier = lookY < -0.2 ? 0.085 : 0.06;
+    const apply = lookY <= 0.0 || flag.jumping || flag.fluidAtHead;
+    if (!apply) return lookY;
+    player.vel.y += (lookY - player.vel.y) * multiplier;
+    return lookY;
+  }
+
+  /**
+   * LivingEntity.jumpOutOfFluid: if a horizontal collision occurred and there
+   * is room above, pop the player upward at 0.3 blocks/tick.
+   */
+  jumpOutOfFluid(player, collidesAt) {
+    if (!player.collidedHorizontally) return false;
+    if (collidesAt(player.pos.x, player.pos.y + 0.6, player.pos.z)) return false;
+    player.vel.y = 0.3;
+    return true;
+  }
+
   resetClock(nowMs = performance.now()) {
     this.clock.reset(nowMs);
   }

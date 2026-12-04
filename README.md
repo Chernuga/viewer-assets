@@ -46,6 +46,24 @@ default comes from `viewer/config.json` -> `render.heightMap`.
 6. Everything is surface shading only. Block geometry is not displaced or
    tessellated; there is no real height.
 
+### Swimming look control
+
+Implemented from `movement/docs/15-SWIM-LOOK-TRACE.md`:
+
+- `Entity.updateSwimming` start: sprint + underwater + water at the feet block.
+- continuation: sprint + in water, even after the head leaves the surface.
+- `lookY = sin(player.pitch)`; the old pitch is the inverse of
+  Minecraft `xRot`, so this equals `-sin(xRot)`.
+- vertical pull `v += (lookY - v) * m` before the movement integration.
+- `m = 0.085` when `lookY < -0.2`, otherwise `0.06`.
+- assist only when looking down/level, jumping, or the block at `y + 0.9` is
+  water.
+- water jumps/sneaks no longer add the old `±0.04` impulse; Space participates
+  through the look-assist condition instead.
+- water drag/depth rules are unchanged.
+- `jumpOutOfFluid`: a horizontal collision with room above sets `vel.y = 0.3`.
+- horizontal movement remains WASD relative to yaw only.
+
 ## Movement & camera engines
 
 The creative controller now uses the movement/camera engines under

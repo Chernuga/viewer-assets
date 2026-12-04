@@ -53,6 +53,9 @@ Browser QA against `http://127.0.0.1:8210/index.html` after applying the
 engines:
 
 - page loaded with `window.__viewerReady === true` and no `window.__loadError`
+- swimming: looking straight up and holding W+Ctrl raised the player to `y=3.051`; looking straight down reached the pool floor
+- swim formula: pitch `-0.5`, fluid at head → `v=-0.04075117078135726`, exactly `sin(-0.5)*0.085`
+- swim assist suppressed above water when looking up and not jumping (`v=0`), and active when jumping (`v=0.0287655`)
 - look: 100 px at sensitivity 0.5 produces `-0.261799` rad (`-15°`), matching `f^3*8*0.15` degrees/pixel
 - eye smoothing: sneaking target `1.27`, camera eye reached `1.27004`; after
   release it moved back toward `1.62` (`1.60906`)
