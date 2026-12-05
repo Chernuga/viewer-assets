@@ -73,16 +73,24 @@ Implemented from `movement/docs/15-SWIM-LOOK-TRACE.md`:
 
 Press `G` or use **Settings → Elytra: On/Off**.
 
-- Toggling on while airborne starts fall flying immediately.
-- Toggling on while grounded disables creative flight; jump first, then press
-  Space while airborne to start.
-- `LivingEntity.updateFallFlyingMovement` is implemented from the source:
-  gravity/lift from look pitch, dive acceleration, pull toward the horizontal
-  look direction, and the final `0.99, 0.98, 0.99` damping.
+- Toggling on equips the glider and disables creative flight; it does **not**
+  start gliding by itself.
+- Starting requires the documented jump edge while airborne, not on a
+  climbable, and not in liquid.
+- `LivingEntity.updateFallFlyingMovement` is implemented from
+  `movement/docs/16-GLIDING.md`: gravity/lift from look pitch, dive steering,
+  up-pitch momentum conversion, horizontal alignment, and final
+  `0.99, 0.98, 0.99` damping.
 - Pitch controls climb/dive; horizontal steering remains look-relative.
-- Gliding stops on ground, water/lava, creative flight, or a climbable block.
-- The avatar uses the horizontal fall-flying pose.
-- The HUD reports `Gliding`.
+- Ground and creative flight clear the state; climbable blocks stop it.
+  Water/lava takes travel precedence while the fall-flying flag can remain set,
+  matching §3.4 of the doc.
+- The avatar uses the horizontal fall-flying pose and the HUD reports
+  `Gliding` (or `Swimming` when both flags are active).
+- Hitbox dimensions and a gliding-specific camera are **not** specified in
+  `16-GLIDING.md`; they remain at the standing size and normal camera path.
+- Durability, wall-impact damage, firework boosts, server movement checks and
+  the elytra wing model are not implemented in this single-player viewer.
 
 ## Movement & camera engines
 

@@ -53,7 +53,8 @@ Browser QA against `http://127.0.0.1:8210/index.html` after applying the
 engines:
 
 - page loaded with `window.__viewerReady === true` and no `window.__loadError`
-- elytra: toggle on while airborne entered `fallFlying=true`; 600 ms later y fell from 30.00 to 29.04 with forward glide
+- elytra: toggling on while airborne did not start gliding; a jump edge then entered `fallFlying=true` with `fallFlyTicks` increasing
+- elytra start: after 300 ms, y fell from 40.00 to 39.69 with forward glide
 - elytra pitch: with forward speed, looking up produced `+2.69` y and `vy=0.265`; looking down produced `-3.78` y and `vy=-0.438`
 - fluid FOV sampling: a one-block pool with the player's body in water but eye above it kept FOV `70`; a three-block pool with the eye underwater applied the `0.85714287` factor (`60`)
 - swimming: looking straight up and holding W+Ctrl raised the player to `y=3.051`; looking straight down reached the pool floor

@@ -3256,6 +3256,8 @@ const player = {
   swimming: false,
   elytra: false,
   fallFlying: false,
+  fallFlyTicks: 0,
+  wasFallFlying: false,
   inWater: false,
   inLava: false,
   inPowder: false,
@@ -3657,13 +3659,22 @@ function physicsTick() {
 
   if (playerInput.jumpEdge && playerInput.jump) {
     if (elytraMode) {
-      // Press jump while airborne to start fall flying. The edge is consumed
-      // on the ground too so holding jump from a normal jump does not start
-      // the elytra immediately after takeoff.
+      // LocalPlayer: jump edge + !justToggledCreativeFlight + !wasJumping +
+      // !onClimbable + tryToStartFallFlying. The jump edge is consumed even on
+      // the ground so holding jump from a normal jump does not start gliding
+      // immediately after takeoff.
+      const probeHeights = [0.1, 0.9, Math.max(0.1, player.height - 0.1)];
+      const liquidNow = probeHeights.some(h =>
+        isWaterAtWorld(player.pos.x, player.pos.y + h, player.pos.z) ||
+        isLavaAtWorld(player.pos.x, player.pos.y + h, player.pos.z));
+      const climbableNow = probeHeights.some(h => {
+        const props = blockPhysics(blockIdAtWorld(player.pos.x, player.pos.y + h, player.pos.z));
+        return !!(props?.climbable || props?.class === 'ScaffoldingBlock');
+      });
       if (!player.onGround && !player.fallFlying && !player.flying &&
-          !isWaterAtWorld(player.pos.x, player.pos.y + 0.1, player.pos.z) &&
-          !isLavaAtWorld(player.pos.x, player.pos.y + 0.1, player.pos.z)) {
+          !liquidNow && !climbableNow) {
         player.fallFlying = true;
+        player.fallFlyTicks = 0;
         player.height = PLAYER_HEIGHT;
       }
       playerInput.jumpEdge = false;
@@ -3743,12 +3754,23 @@ function physicsTick() {
   const climbable = bodyPropsList.some(p => p.climbable || p.class === 'ScaffoldingBlock');
 
   if (player.fallFlying) {
-    if (player.onGround || inWater || inLava || player.flying || climbable) {
+    if (player.onGround || player.flying) {
       player.fallFlying = false;
-    } else {
+      player.fallFlyTicks = 0;
+    } else if (climbable) {
+      // travelFallFlying: air travel + stopFallFlying.
+      player.fallFlying = false;
+      player.fallFlyTicks = 0;
+    } else if (!inWater && !inLava) {
+      // Normal glide path. Input is intentionally ignored here.
       movementEngine.updateFallFlyingMovement(player);
       movePlayer();
-      if (player.onGround) player.fallFlying = false;
+      if (player.onGround) {
+        player.fallFlying = false;
+        player.fallFlyTicks = 0;
+      } else {
+        player.fallFlyTicks++;
+      }
       cameraEngine.tick(player, {
         flying: false,
         sprinting: player.sprinting,
@@ -3757,6 +3779,8 @@ function physicsTick() {
       });
       return;
     }
+    // In fluid the flag may remain set, but travelInFluid wins. The normal
+    // fluid branch below handles movement.
   }
 
   // Entity.updateSwimming: starting requires sprint + underwater + water at
@@ -3945,6 +3969,8 @@ function physicsTick() {
 
   // Horizontal collisions must not cancel sprint: sliding along a wall keeps
   // the sprint state (and FOV) until forward is released or sneak is held.
+  if (player.fallFlying) player.fallFlyTicks++;
+  else player.fallFlyTicks = 0;
   cameraEngine.tick(player, {
     flying: player.flying,
     sprinting: player.sprinting,
@@ -4175,12 +4201,12 @@ function setElytraMode(on) {
   elytraMode = !!on;
   player.elytra = elytraMode;
   if (elytraMode) {
+    // Equipping the glider does not itself start fall flying. The documented
+    // start is the jump edge while airborne.
     player.flying = false;
-    if (!player.onGround && !player.inWater && !player.inLava) {
-      player.fallFlying = true;
-    }
   } else {
     player.fallFlying = false;
+    player.fallFlyTicks = 0;
   }
   updateElytraUi();
   updateHud();
@@ -5262,9 +5288,9 @@ function updateHud() {
     hud.textContent = 'Orbit camera';
     return;
   }
-  const state = player.fallFlying ? 'Gliding'
+  const state = player.swimming ? 'Swimming'
+    : player.fallFlying ? 'Gliding'
     : player.flying ? 'Flying'
-    : player.swimming ? 'Swimming'
     : (player.sneaking ? 'Sneaking'
     : (player.sprinting ? 'Sprinting' : (player.onGround ? 'Walking' : 'Falling')));
   const pos = `${player.pos.x.toFixed(2)} / ${player.pos.y.toFixed(2)} / ${player.pos.z.toFixed(2)}`;
