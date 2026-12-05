@@ -80,6 +80,46 @@ export class MovementEngine {
     return true;
   }
 
+  /**
+   * LivingEntity.updateFallFlyingMovement. Uses the old viewer's look
+   * convention and stores the result in player.vel; the caller runs collision
+   * movement afterward.
+   */
+  updateFallFlyingMovement(player) {
+    const pitch = player.pitch;
+    const yaw = player.yaw;
+    const lookX = -Math.sin(yaw) * Math.cos(pitch);
+    const lookY = Math.sin(pitch);
+    const lookZ = -Math.cos(yaw) * Math.cos(pitch);
+    const lookHor = Math.hypot(lookX, lookZ);
+    const leanAngle = -pitch; // docs xRot; old pitch is inverted xRot
+    const moveHor = Math.hypot(player.vel.x, player.vel.z);
+    const gravity = 0.08;
+    const lift = Math.cos(leanAngle) ** 2;
+
+    player.vel.y += gravity * (-1.0 + lift * 0.75);
+    if (player.vel.y < 0.0 && lookHor > 0.0) {
+      const convert = player.vel.y * -0.1 * lift;
+      player.vel.x += lookX * convert / lookHor;
+      player.vel.y += convert;
+      player.vel.z += lookZ * convert / lookHor;
+    }
+    if (leanAngle < 0.0 && lookHor > 0.0) {
+      const convert = moveHor * -Math.sin(leanAngle) * 0.04;
+      player.vel.x += -lookX * convert / lookHor;
+      player.vel.y += convert * 3.2;
+      player.vel.z += -lookZ * convert / lookHor;
+    }
+    if (lookHor > 0.0) {
+      player.vel.x += (lookX / lookHor * moveHor - player.vel.x) * 0.1;
+      player.vel.z += (lookZ / lookHor * moveHor - player.vel.z) * 0.1;
+    }
+    player.vel.x *= 0.99;
+    player.vel.y *= 0.98;
+    player.vel.z *= 0.99;
+    return { lookX, lookY, lookZ, lookHor, leanAngle, moveHor, lift };
+  }
+
   resetClock(nowMs = performance.now()) {
     this.clock.reset(nowMs);
   }

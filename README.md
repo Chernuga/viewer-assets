@@ -69,6 +69,21 @@ Implemented from `movement/docs/15-SWIM-LOOK-TRACE.md`:
 - `jumpOutOfFluid`: a horizontal collision with room above sets `vel.y = 0.3`.
 - horizontal movement remains WASD relative to yaw only.
 
+### Elytra mode
+
+Press `G` or use **Settings → Elytra: On/Off**.
+
+- Toggling on while airborne starts fall flying immediately.
+- Toggling on while grounded disables creative flight; jump first, then press
+  Space while airborne to start.
+- `LivingEntity.updateFallFlyingMovement` is implemented from the source:
+  gravity/lift from look pitch, dive acceleration, pull toward the horizontal
+  look direction, and the final `0.99, 0.98, 0.99` damping.
+- Pitch controls climb/dive; horizontal steering remains look-relative.
+- Gliding stops on ground, water/lava, creative flight, or a climbable block.
+- The avatar uses the horizontal fall-flying pose.
+- The HUD reports `Gliding`.
+
 ## Movement & camera engines
 
 The creative controller now uses the movement/camera engines under

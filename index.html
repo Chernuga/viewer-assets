@@ -139,6 +139,7 @@
           <input id="heightResSlider" type="range" min="0" max="3" step="1" value="2" />
         </div>
         <button id="cameraBtn" class="btn toggle on" aria-pressed="true" title="Switch between the creative first-person camera and the orbit camera">Camera: Creative</button>
+        <button id="elytraBtn" class="btn toggle off" aria-pressed="false" title="Toggle elytra glide mode (G)">Elytra: Off</button>
         <button id="refreshShaBtn" class="btn secondary">Refresh SHA</button>
       </div>
     </div>
@@ -172,7 +173,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BlockOverlay, createOverlayCanvas } from './viewer/engine.js';
 import { CameraEngine } from './viewer/movement/camera.js?v=2';
 import { LookEngine } from './viewer/movement/input.js?v=2';
-import { MovementEngine } from './viewer/movement/movement.js?v=2';
+import { MovementEngine } from './viewer/movement/movement.js?v=3';
 
 const errorOverlay = document.getElementById('errorOverlay');
 function showError(msg) { errorOverlay.style.display = 'block'; errorOverlay.textContent += msg + '\n'; }
@@ -3253,6 +3254,8 @@ const player = {
   sprintLatch: false,
   sneaking: false,
   swimming: false,
+  elytra: false,
+  fallFlying: false,
   inWater: false,
   inLava: false,
   inPowder: false,
@@ -3290,6 +3293,7 @@ let mobileJoystickSprint = false;
 let mobileFullscreen = false;
 
 let cameraMode = 'creative';
+let elytraMode = false;
 let pointerLocked = false;
 let ignoreFirstMouseMove = false;
 const MAX_MOUSE_STEP = 120;
@@ -3652,16 +3656,29 @@ function physicsTick() {
   const sneakHeld = playerInput.sneak;
 
   if (playerInput.jumpEdge && playerInput.jump) {
-    playerInput.jumpEdge = false;
-    if (player.flyToggleTimer <= 0) {
-      player.flyToggleTimer = DOUBLE_TAP_TICKS;
-    } else {
-      player.flying = !player.flying;
-      player.flyToggleTimer = 0;
-      player.vel.y = 0;
-      if (player.flying) {
-        player.swimming = false;
+    if (elytraMode) {
+      // Press jump while airborne to start fall flying. The edge is consumed
+      // on the ground too so holding jump from a normal jump does not start
+      // the elytra immediately after takeoff.
+      if (!player.onGround && !player.fallFlying && !player.flying &&
+          !isWaterAtWorld(player.pos.x, player.pos.y + 0.1, player.pos.z) &&
+          !isLavaAtWorld(player.pos.x, player.pos.y + 0.1, player.pos.z)) {
+        player.fallFlying = true;
         player.height = PLAYER_HEIGHT;
+      }
+      playerInput.jumpEdge = false;
+    } else {
+      playerInput.jumpEdge = false;
+      if (player.flyToggleTimer <= 0) {
+        player.flyToggleTimer = DOUBLE_TAP_TICKS;
+      } else {
+        player.flying = !player.flying;
+        player.flyToggleTimer = 0;
+        player.vel.y = 0;
+        if (player.flying) {
+          player.swimming = false;
+          player.height = PLAYER_HEIGHT;
+        }
       }
     }
   }
@@ -3724,6 +3741,23 @@ function physicsTick() {
   const inBerry = bodyPropsList.some(p => p.class === 'SweetBerryBushBlock');
   const inHoney = bodyPropsList.some(p => p.class === 'HoneyBlock');
   const climbable = bodyPropsList.some(p => p.climbable || p.class === 'ScaffoldingBlock');
+
+  if (player.fallFlying) {
+    if (player.onGround || inWater || inLava || player.flying || climbable) {
+      player.fallFlying = false;
+    } else {
+      movementEngine.updateFallFlyingMovement(player);
+      movePlayer();
+      if (player.onGround) player.fallFlying = false;
+      cameraEngine.tick(player, {
+        flying: false,
+        sprinting: player.sprinting,
+        inWater: false,
+        inLava: false,
+      });
+      return;
+    }
+  }
 
   // Entity.updateSwimming: starting requires sprint + underwater + water at
   // the feet block; continuing only requires sprint + isInWater. The pose is
@@ -3938,13 +3972,13 @@ function updatePlayer(delta) {
     parts.armR.rotation.x = -swing;
     parts.legL.rotation.x = -swing;
     parts.legR.rotation.x = swing;
-    if (player.swimming) {
+    if (player.swimming || player.fallFlying) {
       playerAvatar.rotation.x = Math.PI * 0.5;
     } else {
       playerAvatar.rotation.x = 0;
     }
     playerAvatar.position.copy(_camPos);
-    if (player.swimming) playerAvatar.position.y += 0.3;
+    if (player.swimming || player.fallFlying) playerAvatar.position.y += 0.3;
     playerAvatar.rotation.y = player.yaw + Math.PI;
     playerAvatar.visible = thirdPersonView !== 0 && cameraMode === 'creative';
   }
@@ -4127,6 +4161,34 @@ function setCameraMode(mode, requestLock = true) {
   updateHud();
   updateMobileControls();
 }
+
+function updateElytraUi() {
+  const btn = document.getElementById('elytraBtn');
+  if (!btn) return;
+  btn.textContent = `Elytra: ${elytraMode ? 'On' : 'Off'}`;
+  btn.classList.toggle('on', elytraMode);
+  btn.classList.toggle('off', !elytraMode);
+  btn.setAttribute('aria-pressed', String(elytraMode));
+}
+
+function setElytraMode(on) {
+  elytraMode = !!on;
+  player.elytra = elytraMode;
+  if (elytraMode) {
+    player.flying = false;
+    if (!player.onGround && !player.inWater && !player.inLava) {
+      player.fallFlying = true;
+    }
+  } else {
+    player.fallFlying = false;
+  }
+  updateElytraUi();
+  updateHud();
+}
+
+const elytraBtn = document.getElementById('elytraBtn');
+if (elytraBtn) elytraBtn.addEventListener('click', () => setElytraMode(!elytraMode));
+updateElytraUi();
 
 const CREATIVE_HOTBAR_DEFAULT = [
   { id: 'stone', type: 'block' }, { id: 'oak_planks', type: 'block' },
@@ -5200,7 +5262,8 @@ function updateHud() {
     hud.textContent = 'Orbit camera';
     return;
   }
-  const state = player.flying ? 'Flying'
+  const state = player.fallFlying ? 'Gliding'
+    : player.flying ? 'Flying'
     : player.swimming ? 'Swimming'
     : (player.sneaking ? 'Sneaking'
     : (player.sprinting ? 'Sprinting' : (player.onGround ? 'Walking' : 'Falling')));
@@ -5262,6 +5325,7 @@ window.addEventListener('keydown', (e) => {
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
 
   if (e.code === 'KeyH' && !e.repeat) setHeightMapsEnabled(!heightMapsEnabled);
+  if (e.code === 'KeyG' && !e.repeat) setElytraMode(!elytraMode);
   if (e.code === 'F5') {
     e.preventDefault();
     if (!e.repeat) {
@@ -6521,6 +6585,8 @@ window.__player = player;
 window.__playerInput = playerInput;
 window.__cameraMode = () => cameraMode;
 window.__lookEngine = lookEngine;
+window.__setElytraMode = setElytraMode;
+window.__elytraMode = () => elytraMode;
 window.__testMove = (x, y, z, dx, dz, vy = 0) => {
   player.pos.set(x, y, z);
   player.prevPos.copy(player.pos);
