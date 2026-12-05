@@ -54,6 +54,7 @@ engines:
 
 - page loaded with `window.__viewerReady === true` and no `window.__loadError`
 - elytra: toggling on while airborne did not start gliding; a jump edge then entered `fallFlying=true` with `fallFlyTicks` increasing
+- elytra pose: `height=0.6`, eye target `0.4`, smoothed camera eye reached `0.402`; after toggling off, height restored to `1.8`
 - elytra start: after 300 ms, y fell from 40.00 to 39.69 with forward glide
 - elytra pitch: with forward speed, looking up produced `+2.69` y and `vy=0.265`; looking down produced `-3.78` y and `vy=-0.438`
 - fluid FOV sampling: a one-block pool with the player's body in water but eye above it kept FOV `70`; a three-block pool with the eye underwater applied the `0.85714287` factor (`60`)

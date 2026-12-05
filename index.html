@@ -3353,6 +3353,30 @@ function playerHasSupport(x, y, z) {
   return playerCollidesAt(x, y - 0.02, z);
 }
 
+// Pose.height fallback. FALL_FLYING/SWIMMING use 0.6; after leaving a small
+// pose, try standing then crouching and keep the small box if neither fits.
+function restorePlayerPoseHeight() {
+  if (player.swimming) {
+    player.height = PLAYER_SWIM_HEIGHT;
+    return;
+  }
+  const candidates = player.sneaking
+    ? [PLAYER_SNEAK_HEIGHT, PLAYER_HEIGHT, PLAYER_SWIM_HEIGHT]
+    : [PLAYER_HEIGHT, PLAYER_SNEAK_HEIGHT, PLAYER_SWIM_HEIGHT];
+  for (const h of candidates) {
+    if (!playerCollidesAt(player.pos.x, player.pos.y, player.pos.z, h)) {
+      player.height = h;
+      return;
+    }
+  }
+  player.height = PLAYER_SWIM_HEIGHT;
+}
+
+function playerEyeTarget() {
+  if (player.fallFlying || player.height <= PLAYER_SWIM_HEIGHT + 1e-4) return EYE_HEIGHT_SWIM;
+  return player.sneaking ? EYE_HEIGHT_SNEAK : EYE_HEIGHT;
+}
+
 /* ============================= HITBOX DEBUG (F3+B) ============================= */
 
 function addHitboxBox(positions, x0, y0, z0, x1, y1, z1) {
@@ -3675,7 +3699,8 @@ function physicsTick() {
           !liquidNow && !climbableNow) {
         player.fallFlying = true;
         player.fallFlyTicks = 0;
-        player.height = PLAYER_HEIGHT;
+        player.height = PLAYER_SWIM_HEIGHT;
+        player.sneaking = false;
       }
       playerInput.jumpEdge = false;
     } else {
@@ -3757,10 +3782,12 @@ function physicsTick() {
     if (player.onGround || player.flying) {
       player.fallFlying = false;
       player.fallFlyTicks = 0;
+      restorePlayerPoseHeight();
     } else if (climbable) {
       // travelFallFlying: air travel + stopFallFlying.
       player.fallFlying = false;
       player.fallFlyTicks = 0;
+      restorePlayerPoseHeight();
     } else if (!inWater && !inLava) {
       // Normal glide path. Input is intentionally ignored here.
       movementEngine.updateFallFlyingMovement(player);
@@ -3768,8 +3795,10 @@ function physicsTick() {
       if (player.onGround) {
         player.fallFlying = false;
         player.fallFlyTicks = 0;
+        restorePlayerPoseHeight();
       } else {
         player.fallFlyTicks++;
+        player.height = PLAYER_SWIM_HEIGHT;
       }
       cameraEngine.tick(player, {
         flying: false,
@@ -3985,8 +4014,7 @@ function updatePlayer(delta) {
 
   // Player.eyeHeight is the target pose eye height. CameraEngine performs the
   // documented per-tick 0.5 smoothing and per-frame interpolation.
-  player.eyeHeight = player.swimming ? EYE_HEIGHT_SWIM
-    : player.sneaking ? EYE_HEIGHT_SNEAK : EYE_HEIGHT;
+  player.eyeHeight = playerEyeTarget();
   _camPos.lerpVectors(player.prevPos, player.pos, alpha);
 
   if (playerAvatar) {
@@ -4207,6 +4235,7 @@ function setElytraMode(on) {
   } else {
     player.fallFlying = false;
     player.fallFlyTicks = 0;
+    restorePlayerPoseHeight();
   }
   updateElytraUi();
   updateHud();

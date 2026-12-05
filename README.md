@@ -85,10 +85,13 @@ Press `G` or use **Settings → Elytra: On/Off**.
 - Ground and creative flight clear the state; climbable blocks stop it.
   Water/lava takes travel precedence while the fall-flying flag can remain set,
   matching §3.4 of the doc.
+- FALL_FLYING uses the documented **0.6 × 0.6** hitbox with **0.4 eye
+  height**; the pose is refreshed again when gliding ends.
+- The camera has no elytra-specific branch in 16-GLIDING. It uses the normal
+  third-person distance/clip and smooths the eye height toward 0.4 at 0.5 per
+  tick; there is no gliding FOV or camera roll.
 - The avatar uses the horizontal fall-flying pose and the HUD reports
   `Gliding` (or `Swimming` when both flags are active).
-- Hitbox dimensions and a gliding-specific camera are **not** specified in
-  `16-GLIDING.md`; they remain at the standing size and normal camera path.
 - Durability, wall-impact damage, firework boosts, server movement checks and
   the elytra wing model are not implemented in this single-player viewer.
 
