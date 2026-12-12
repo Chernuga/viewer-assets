@@ -170,7 +170,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BlockOverlay, createOverlayCanvas } from './viewer/engine.js?v=6';
+import { BlockOverlay, createOverlayCanvas } from './viewer/engine.js?v=9';
 import { CameraEngine } from './viewer/movement/camera.js?v=2';
 import { LookEngine } from './viewer/movement/input.js?v=2';
 import { MovementEngine } from './viewer/movement/movement.js?v=3';
@@ -2856,20 +2856,21 @@ function flushBuckets() {
     ] : [1, 1, 1, 1];
     if (bucket.material.transparent) {
       if (blockOverlay) {
-        // OIT is right for compact translucent shells (honey, slime, glass,
-        // ice), but not for a connected fluid surface. Keep fluids in Three's
-        // transparent path so the animated strip texture, water opacity,
-        // fluid face batching and per-face sorting are preserved. Everything
-        // else continues through the custom overlay.
-        const fluidFaces = [];
+        // Only honey and slime need order-independent translucent shells.
+        // Glass, ice, stained/tinted glass, portals and fluids use Three's
+        // transparent path, which has the correct materials, textures,
+        // backface culling and per-face sorting. This also stops OIT from
+        // washing pale glass/ice out to white.
         const overlayFaces = [];
+        const threeFaces = [];
         for (const face of bucket.faces) {
           if (face.removed) continue;
           const id = physicsBlocks.get(face.blockKey);
-          if (id && (isFluidBlock(id) || id === 'minecraft:bubble_column')) {
-            fluidFaces.push(face);
-          } else {
+          const b = id ? id.replace('minecraft:', '') : '';
+          if (b === 'honey_block' || b === 'slime_block') {
             overlayFaces.push(face);
+          } else {
+            threeFaces.push(face);
           }
         }
         if (overlayFaces.length) {
@@ -2877,7 +2878,7 @@ function flushBuckets() {
             faces: overlayFaces, image, tint, opacity: bucket.material.opacity ?? 1,
           });
         }
-        if (fluidFaces.length) emitMesh(fluidFaces, bucket.material);
+        if (threeFaces.length) emitMesh(threeFaces, bucket.material);
         continue;
       }
       engineBatches.transparent.push({

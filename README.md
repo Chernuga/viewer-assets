@@ -124,10 +124,12 @@ and the last raw delta for diagnosis.
 
 ## Transparent rendering split
 
-The custom OIT overlay now owns only **compact solid translucent blocks**
-(honey, slime, glass, ice, stained glass, etc.). It no longer owns fluids.
+The custom OIT overlay now owns only **honey and slime** — the two blocks
+that need order-independent translucent shells. Glass, ice, stained/tinted
+glass, nether portals, water/lava and other translucent geometry use Three's
+transparent path with normal material culling and per-face sorting.
 
-Water/lava are emitted through Three.js' transparent path again. That restores:
+Those blocks are emitted through Three.js' transparent path again. That restores:
 
 - the animated 16x512 `water_still` strip cropping and per-frame `offset.y`,
 - the water opacity/blending,
@@ -135,6 +137,8 @@ Water/lava are emitted through Three.js' transparent path again. That restores:
 - per-face view-depth sorting.
 
 The OIT overlay still gives honey/slime the order-independent shells they need.
+Glass/ice use Three's FrontSide material culling, so a glass wall only shows
+its visible surfaces instead of both OIT layers.
 Its translucent shading now uses the live scene sun/moon direction, sun/moon
 color and ambient light instead of a fixed studio direction. The directional
 and ambient terms are used at full scene intensity; an earlier arbitrary 0.55

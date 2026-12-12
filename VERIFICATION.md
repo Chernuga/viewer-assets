@@ -64,7 +64,8 @@ engines:
 - OIT lighting: honey is shaded from the current sun/moon direction plus ambient light; at night it darkens instead of staying self-lit
 - overlay layout: viewer, Three canvas and OIT canvas all report the same x/y/width/height (500x242 at the test viewport), so honey/slime align in windowed mode
 - OIT depth: honey remains visible from front, close side and far corner views after resetting depthMask before the target clear
-- transparency: water/lava are emitted through Three's transparent pass and no longer enter the OIT batch; honey/slime remain in the OIT overlay
+- transparency: only honey/slime enter the OIT batch; water/lava, glass, ice, stained/tinted glass and portals use Three's transparent path
+- glass culling: a 9x5 glass wall shows a single cleaned front grid with no OIT double-layer wash; ice renders on the same Three path
 - water texture: `water_still.png` is 16x512 (32 frames); the Three path crops/animated it instead of sampling the full strip
 - fluid FOV sampling: a one-block pool with the player's body in water but eye above it kept FOV `70`; a three-block pool with the eye underwater applied the `0.85714287` factor (`60`)
 - swimming: looking straight up and holding W+Ctrl raised the player to `y=3.051`; looking straight down reached the pool floor
