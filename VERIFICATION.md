@@ -60,6 +60,7 @@ engines:
 - elytra start: after 300 ms, y fell from 40.00 to 39.69 with forward glide
 - elytra pitch: with forward speed, looking up produced `+2.69` y and `vy=0.265`; looking down produced `-3.78` y and `vy=-0.438`
 - OIT lighting uses full scene ambient + sun/moon intensity; the earlier 0.55 gain was removed because it made honey visibly darker than adjacent lit blocks
+- glass/ice: at day with full lighting, glass keeps transparent panes with white frame pixels and ice stays pale blue; light peak normalization prevents pale textures clipping to white
 - OIT lighting: honey is shaded from the current sun/moon direction plus ambient light; at night it darkens instead of staying self-lit
 - overlay layout: viewer, Three canvas and OIT canvas all report the same x/y/width/height (500x242 at the test viewport), so honey/slime align in windowed mode
 - OIT depth: honey remains visible from front, close side and far corner views after resetting depthMask before the target clear

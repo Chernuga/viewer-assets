@@ -138,7 +138,9 @@ The OIT overlay still gives honey/slime the order-independent shells they need.
 Its translucent shading now uses the live scene sun/moon direction, sun/moon
 color and ambient light instead of a fixed studio direction. The directional
 and ambient terms are used at full scene intensity; an earlier arbitrary 0.55
-gain made honey much darker than the surrounding lit blocks. Water and lava use
+gain made honey much darker than the surrounding lit blocks. The light is
+peak-normalized before the texture multiply so pale ice/glass textures keep
+their blue/clear hue instead of clipping to flat white in daylight. Water and lava use
 the Three.js lighting path as before.
 Its canvas is positioned inside `.viewer` and its drawing buffer is sized from
 the viewer, not the browser viewport. This keeps overlay blocks aligned under

@@ -170,7 +170,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BlockOverlay, createOverlayCanvas } from './viewer/engine.js?v=5';
+import { BlockOverlay, createOverlayCanvas } from './viewer/engine.js?v=6';
 import { CameraEngine } from './viewer/movement/camera.js?v=2';
 import { LookEngine } from './viewer/movement/input.js?v=2';
 import { MovementEngine } from './viewer/movement/movement.js?v=3';
@@ -6725,6 +6725,8 @@ window.__cameraEngine = cameraEngine;
 window.__movementEngine = movementEngine;
 window.__player = player;
 window.__playerInput = playerInput;
+window.__setDayElapsed = (seconds) => { dayElapsed = Number(seconds) || 0; };
+window.__getDayElapsed = () => dayElapsed;
 window.__cameraMode = () => cameraMode;
 window.__lookEngine = lookEngine;
 window.__mouseStats = mouseStats;

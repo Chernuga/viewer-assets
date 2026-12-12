@@ -65,6 +65,10 @@ void main() {
   vec3 n = normalize(vNormal);
   vec3 lightDir = normalize(uLightDir);
   vec3 light = uAmbientColor + uLightColor * max(dot(n, lightDir), 0.0);
+  // Keep the light's hue while preventing a bright day from clipping pale
+  // ice/glass RGB to flat white after the texture multiply.
+  float peak = max(light.r, max(light.g, light.b));
+  if (peak > 1.0) light /= peak;
   vec3 color = tex.rgb * uTint.rgb * light;
   float dist = distance(vWorld, uCamera);
   float fog = clamp((dist - uFogNear) / max(uFogFar - uFogNear, 0.001), 0.0, 1.0);
