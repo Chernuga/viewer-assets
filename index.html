@@ -3358,6 +3358,7 @@ function playerHasSupport(x, y, z) {
 function restorePlayerPoseHeight() {
   if (player.swimming) {
     player.height = PLAYER_SWIM_HEIGHT;
+    player.eyeHeight = EYE_HEIGHT_SWIM;
     return;
   }
   const candidates = player.sneaking
@@ -3366,10 +3367,14 @@ function restorePlayerPoseHeight() {
   for (const h of candidates) {
     if (!playerCollidesAt(player.pos.x, player.pos.y, player.pos.z, h)) {
       player.height = h;
+      player.eyeHeight = h <= PLAYER_SWIM_HEIGHT + 1e-4
+        ? EYE_HEIGHT_SWIM
+        : player.sneaking ? EYE_HEIGHT_SNEAK : EYE_HEIGHT;
       return;
     }
   }
   player.height = PLAYER_SWIM_HEIGHT;
+  player.eyeHeight = EYE_HEIGHT_SWIM;
 }
 
 function playerEyeTarget() {
@@ -3699,7 +3704,9 @@ function physicsTick() {
           !liquidNow && !climbableNow) {
         player.fallFlying = true;
         player.fallFlyTicks = 0;
-        player.height = PLAYER_SWIM_HEIGHT;
+        // Pose refresh happens after this tick's movement (Player.tick calls
+        // updatePlayerPose at the end), so keep the current box for the first
+        // movement tick and switch to FALL_FLYING below.
         player.sneaking = false;
       }
       playerInput.jumpEdge = false;
@@ -3797,8 +3804,11 @@ function physicsTick() {
         player.fallFlyTicks = 0;
         restorePlayerPoseHeight();
       } else {
-        player.fallFlyTicks++;
+        // updatePlayerPose runs after movement; apply the FALL_FLYING box now
+        // for the camera and subsequent tick.
         player.height = PLAYER_SWIM_HEIGHT;
+        player.eyeHeight = EYE_HEIGHT_SWIM;
+        player.fallFlyTicks++;
       }
       cameraEngine.tick(player, {
         flying: false,
