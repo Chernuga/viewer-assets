@@ -63,6 +63,7 @@ engines:
 - non-swimming water: Space raised the player from y=1.000 to y=2.469; Shift sank to y=-0.424 (500 ms each)
 - swim formula: pitch `-0.5`, fluid at head → `v=-0.04075117078135726`, exactly `sin(-0.5)*0.085`
 - swim assist suppressed above water when looking up and not jumping (`v=0`), and active when jumping (`v=0.0287655`)
+- mouse: pointer-lock entry is ignored for 200 ms; impossible >240 px events and long-gap >30 px events are dropped; ordinary deltas clamp to 120 px
 - look: 100 px at sensitivity 0.5 produces `-0.261799` rad (`-15°`), matching `f^3*8*0.15` degrees/pixel
 - eye smoothing: sneaking target `1.27`, camera eye reached `1.27004`; after
   release it moved back toward `1.62` (`1.60906`)

@@ -95,6 +95,25 @@ Press `G` or use **Settings → Elytra: On/Off**.
 - Durability, wall-impact damage, firework boosts, server movement checks and
   the elytra wing model are not implemented in this single-player viewer.
 
+### Mouse spike handling
+
+Pointer lock can emit synthetic `movementX/movementY` recenter events when it
+is acquired or reacquired, and browsers can deliver a large delta after a
+long event gap. The old guard only skipped the first event when its delta was
+over 20 px, then clamped later spikes to 120 px — still enough for a visible
+flick.
+
+The viewer now:
+
+- ignores the first mouse event unconditionally after pointer lock;
+- ignores all mouse input for 200 ms after lock acquisition;
+- drops per-event deltas above 240 px instead of clamping them into a turn;
+- drops a >30 px event after a >220 ms gap;
+- clamps ordinary deltas to 120 px.
+
+`window.__mouseStats` records `ignoredFirst`, `spikes`, `longGaps`, `applied`
+and the last raw delta for diagnosis.
+
 ## Movement & camera engines
 
 The creative controller now uses the movement/camera engines under

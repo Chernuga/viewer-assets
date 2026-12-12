@@ -3298,6 +3298,9 @@ let cameraMode = 'creative';
 let elytraMode = false;
 let pointerLocked = false;
 let ignoreFirstMouseMove = false;
+let mouseIgnoreUntil = 0;
+let lastMouseMoveAt = 0;
+const mouseStats = { ignoredFirst: 0, spikes: 0, longGaps: 0, applied: 0, lastRaw: [0, 0] };
 const MAX_MOUSE_STEP = 120;
 let keyboardLockActive = false;
 let hudRefreshTimer = 0;
@@ -5473,14 +5476,41 @@ window.addEventListener('blur', () => clearPlayerInput());
 
 document.addEventListener('mousemove', (e) => {
   if (!pointerLocked || cameraMode !== 'creative') return;
+
+  const now = performance.now();
+  if (now < mouseIgnoreUntil) return;
+
+  const rawX = Number(e.movementX) || 0;
+  const rawY = Number(e.movementY) || 0;
+  mouseStats.lastRaw = [rawX, rawY];
+
+  // Pointer lock commonly emits one or more synthetic recenter deltas on
+  // entry. Ignore the first event outright, and reject impossible spikes
+  // instead of clamping them into a visible camera flick.
   if (ignoreFirstMouseMove) {
     ignoreFirstMouseMove = false;
-    if (Math.abs(e.movementX) + Math.abs(e.movementY) > 20) return;
+    mouseStats.ignoredFirst++;
+    lastMouseMoveAt = now;
+    return;
   }
-  // Pointer lock can emit a huge synthetic delta on entry/re-entry. Clamp it
-  // so the camera cannot snap across the world.
-  const movementX = Math.max(-MAX_MOUSE_STEP, Math.min(MAX_MOUSE_STEP, e.movementX || 0));
-  const movementY = Math.max(-MAX_MOUSE_STEP, Math.min(MAX_MOUSE_STEP, e.movementY || 0));
+  if (Math.abs(rawX) > MAX_MOUSE_STEP * 2 || Math.abs(rawY) > MAX_MOUSE_STEP * 2) {
+    mouseStats.spikes++;
+    lastMouseMoveAt = now;
+    return;
+  }
+  // A long gap (alt-tab, pointer reacquire) followed by a large delta is
+  // another source of snapping. Drop that one event and resume next frame.
+  if (lastMouseMoveAt && now - lastMouseMoveAt > 220 &&
+      Math.abs(rawX) + Math.abs(rawY) > 30) {
+    mouseStats.longGaps++;
+    lastMouseMoveAt = now;
+    return;
+  }
+  lastMouseMoveAt = now;
+  mouseStats.applied++;
+
+  const movementX = Math.max(-MAX_MOUSE_STEP, Math.min(MAX_MOUSE_STEP, rawX));
+  const movementY = Math.max(-MAX_MOUSE_STEP, Math.min(MAX_MOUSE_STEP, rawY));
   const sensitivity = CONFIG.player?.mouseSensitivity ?? 0.5;
   lookEngine.turn(player, movementX, movementY, sensitivity);
 });
@@ -5489,6 +5519,8 @@ document.addEventListener('pointerlockchange', () => {
   pointerLocked = document.pointerLockElement === canvas;
   if (pointerLocked) {
     ignoreFirstMouseMove = true;
+    mouseIgnoreUntil = performance.now() + 200;
+    lastMouseMoveAt = 0;
   } else {
     clearPlayerInput();
     disableKeyboardLock();
@@ -6650,6 +6682,7 @@ window.__player = player;
 window.__playerInput = playerInput;
 window.__cameraMode = () => cameraMode;
 window.__lookEngine = lookEngine;
+window.__mouseStats = mouseStats;
 window.__setElytraMode = setElytraMode;
 window.__elytraMode = () => elytraMode;
 window.__testMove = (x, y, z, dx, dz, vy = 0) => {
