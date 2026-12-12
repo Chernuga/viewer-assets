@@ -6060,7 +6060,10 @@ function animate() {
     const ldz = sunLight.position.z - sunLight.target.position.z;
     const ll = Math.hypot(ldx, ldy, ldz) || 1;
     const lightDir = [ldx / ll, ldy / ll, ldz / ll];
-    const lightGain = 0.55;
+    // Match the scene lights directly; do not quietly halve the directional
+    // and ambient terms, which made translucent honey much darker than the
+    // surrounding lit blocks.
+    const lightGain = 1.0;
     const lightColor = [
       sunLight.color.r * sunLight.intensity * lightGain,
       sunLight.color.g * sunLight.intensity * lightGain,

@@ -136,7 +136,9 @@ Water/lava are emitted through Three.js' transparent path again. That restores:
 
 The OIT overlay still gives honey/slime the order-independent shells they need.
 Its translucent shading now uses the live scene sun/moon direction, sun/moon
-color and ambient light instead of a fixed studio direction. Water and lava use
+color and ambient light instead of a fixed studio direction. The directional
+and ambient terms are used at full scene intensity; an earlier arbitrary 0.55
+gain made honey much darker than the surrounding lit blocks. Water and lava use
 the Three.js lighting path as before.
 Its render pass now resets `depthMask`/`colorMask` before clearing the
 framebuffer; otherwise the previous OIT frame's `depthMask=false` prevented

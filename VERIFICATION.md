@@ -59,6 +59,7 @@ engines:
 - elytra pose: `height=0.6`, eye target `0.4`, smoothed camera eye reached `0.402`; after toggling off, height restored to `1.8`
 - elytra start: after 300 ms, y fell from 40.00 to 39.69 with forward glide
 - elytra pitch: with forward speed, looking up produced `+2.69` y and `vy=0.265`; looking down produced `-3.78` y and `vy=-0.438`
+- OIT lighting uses full scene ambient + sun/moon intensity; the earlier 0.55 gain was removed because it made honey visibly darker than adjacent lit blocks
 - OIT lighting: honey is shaded from the current sun/moon direction plus ambient light; at night it darkens instead of staying self-lit
 - OIT depth: honey remains visible from front, close side and far corner views after resetting depthMask before the target clear
 - transparency: water/lava are emitted through Three's transparent pass and no longer enter the OIT batch; honey/slime remain in the OIT overlay
