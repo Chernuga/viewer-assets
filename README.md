@@ -122,6 +122,22 @@ The viewer now:
 `window.__mouseStats` records `ignoredFirst`, `spikes`, `longGaps`, `applied`
 and the last raw delta for diagnosis.
 
+## Transparent rendering split
+
+The custom OIT overlay now owns only **compact solid translucent blocks**
+(honey, slime, glass, ice, stained glass, etc.). It no longer owns fluids.
+
+Water/lava are emitted through Three.js' transparent path again. That restores:
+
+- the animated 16x512 `water_still` strip cropping and per-frame `offset.y`,
+- the water opacity/blending,
+- fluid face batching,
+- per-face view-depth sorting.
+
+The OIT overlay still gives honey/slime the order-independent shells they need.
+This split exists because weighted OIT is appropriate for small solid
+translucent cubes but not for a large animated connected fluid surface.
+
 ## Movement & camera engines
 
 The creative controller now uses the movement/camera engines under

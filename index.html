@@ -2855,20 +2855,42 @@ function flushBuckets() {
       bucket.material.color.r, bucket.material.color.g, bucket.material.color.b, 1,
     ] : [1, 1, 1, 1];
     if (bucket.material.transparent) {
+      if (blockOverlay) {
+        // OIT is right for compact translucent shells (honey, slime, glass,
+        // ice), but not for a connected fluid surface. Keep fluids in Three's
+        // transparent path so the animated strip texture, water opacity,
+        // fluid face batching and per-face sorting are preserved. Everything
+        // else continues through the custom overlay.
+        const fluidFaces = [];
+        const overlayFaces = [];
+        for (const face of bucket.faces) {
+          if (face.removed) continue;
+          const id = physicsBlocks.get(face.blockKey);
+          if (id && (isFluidBlock(id) || id === 'minecraft:bubble_column')) {
+            fluidFaces.push(face);
+          } else {
+            overlayFaces.push(face);
+          }
+        }
+        if (overlayFaces.length) {
+          engineBatches.transparent.push({
+            faces: overlayFaces, image, tint, opacity: bucket.material.opacity ?? 1,
+          });
+        }
+        if (fluidFaces.length) emitMesh(fluidFaces, bucket.material);
+        continue;
+      }
       engineBatches.transparent.push({
         faces: bucket.faces, image, tint, opacity: bucket.material.opacity ?? 1,
       });
-      // The custom overlay owns translucent rendering. Keep Three's pass only
-      // as a fallback when the WebGL2 engine is unavailable.
-      if (blockOverlay) continue;
     } else {
       engineBatches.opaque.push({ faces: bucket.faces });
       emitMesh(bucket.faces, bucket.material);
       continue;
     }
-    // Three.js sorts transparent objects, not individual merged faces. Split
-    // solid transparent blocks into per-block meshes so painter sorting is
-    // stable; fluids stay merged to keep draw calls bounded.
+    // WebGL2 overlay unavailable: use Three's transparent pass for everything.
+    // Split solid transparent blocks into per-block meshes so painter sorting
+    // is stable; fluids stay merged to keep draw calls bounded.
     const byBlock = new Map();
     for (const face of bucket.faces) {
       if (face.removed) continue;
