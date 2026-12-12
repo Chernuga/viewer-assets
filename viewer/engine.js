@@ -325,6 +325,11 @@ export class BlockOverlay {
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.viewport(0, 0, this.width, this.height);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    // The previous frame's OIT depth pass leaves depth writes disabled. Reset
+    // the masks before clearing or the depth buffer keeps stale values and
+    // transparent faces disappear depending on the previous camera view.
+    gl.depthMask(true);
+    gl.colorMask(true, true, true, true);
     gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
     gl.clearBufferfv(gl.COLOR, 1, [1, 1, 1, 1]);
     gl.clearBufferfv(gl.DEPTH, 0, [1]);

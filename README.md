@@ -135,6 +135,10 @@ Water/lava are emitted through Three.js' transparent path again. That restores:
 - per-face view-depth sorting.
 
 The OIT overlay still gives honey/slime the order-independent shells they need.
+Its render pass now resets `depthMask`/`colorMask` before clearing the
+framebuffer; otherwise the previous OIT frame's `depthMask=false` prevented
+fully clearing depth and transparent faces disappeared depending on the prior
+camera angle.
 This split exists because weighted OIT is appropriate for small solid
 translucent cubes but not for a large animated connected fluid surface.
 
