@@ -140,8 +140,10 @@ color and ambient light instead of a fixed studio direction. The directional
 and ambient terms are used at full scene intensity; an earlier arbitrary 0.55
 gain made honey much darker than the surrounding lit blocks. Water and lava use
 the Three.js lighting path as before.
-Its render pass now resets `depthMask`/`colorMask` before clearing the
-framebuffer; otherwise the previous OIT frame's `depthMask=false` prevented
+Its canvas is positioned inside `.viewer` and its drawing buffer is sized from
+the viewer, not the browser viewport. This keeps overlay blocks aligned under
+the command bar and in windowed mode. Its render pass now resets
+`depthMask`/`colorMask` before clearing the framebuffer; otherwise the previous OIT frame's `depthMask=false` prevented
 fully clearing depth and transparent faces disappeared depending on the prior
 camera angle.
 This split exists because weighted OIT is appropriate for small solid

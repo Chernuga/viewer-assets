@@ -61,6 +61,7 @@ engines:
 - elytra pitch: with forward speed, looking up produced `+2.69` y and `vy=0.265`; looking down produced `-3.78` y and `vy=-0.438`
 - OIT lighting uses full scene ambient + sun/moon intensity; the earlier 0.55 gain was removed because it made honey visibly darker than adjacent lit blocks
 - OIT lighting: honey is shaded from the current sun/moon direction plus ambient light; at night it darkens instead of staying self-lit
+- overlay layout: viewer, Three canvas and OIT canvas all report the same x/y/width/height (500x242 at the test viewport), so honey/slime align in windowed mode
 - OIT depth: honey remains visible from front, close side and far corner views after resetting depthMask before the target clear
 - transparency: water/lava are emitted through Three's transparent pass and no longer enter the OIT batch; honey/slime remain in the OIT overlay
 - water texture: `water_still.png` is 16x512 (32 frames); the Three path crops/animated it instead of sampling the full strip

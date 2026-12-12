@@ -206,15 +206,17 @@ export class BlockOverlay {
 
   resize(width, height) {
     const dpr = Math.min(window.devicePixelRatio || 1, 3);
-    const w = Math.max(1, Math.floor(window.innerWidth * dpr));
-    const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+    const w = Math.max(1, Math.floor(width * dpr));
+    const h = Math.max(1, Math.floor(height * dpr));
     if (w === this.width && h === this.height) return;
     this.width = w;
     this.height = h;
     this.canvas.width = w;
     this.canvas.height = h;
-    this.canvas.style.width = '100vw';
-    this.canvas.style.height = '100vh';
+    // Match the parent .viewer, not the browser viewport. With the command
+    // bar visible, 100vw/100vh stretched/misaligned the translucent overlay.
+    this.canvas.style.width = '100%';
+    this.canvas.style.height = '100%';
     this.initFramebuffer();
   }
 
@@ -427,7 +429,7 @@ export class BlockOverlay {
 export function createOverlayCanvas(parent) {
   const c = document.createElement('canvas');
   c.id = 'engine-canvas';
-  c.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:1;image-rendering:pixelated;';
+  c.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1;image-rendering:pixelated;';
   parent.appendChild(c);
   return c;
 }
