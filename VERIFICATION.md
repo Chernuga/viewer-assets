@@ -53,6 +53,8 @@ Browser QA against `http://127.0.0.1:8210/index.html` after applying the
 engines:
 
 - page loaded with `window.__viewerReady === true` and no `window.__loadError`
+- creative decision: first airborne jump edge produced `gliding=true, flying=false, timer=6`; second edge within 7 ticks produced `flying=true, gliding=false, timer=0`
+- creative decision: while flying, the first edge only armed the timer and did not glide; the second toggled flight off; the next edge started gliding
 - elytra: toggling on while airborne did not start gliding; a jump edge then entered `fallFlying=true` with `fallFlyTicks` increasing
 - elytra pose: `height=0.6`, eye target `0.4`, smoothed camera eye reached `0.402`; after toggling off, height restored to `1.8`
 - elytra start: after 300 ms, y fell from 40.00 to 39.69 with forward glide

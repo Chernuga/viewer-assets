@@ -73,8 +73,16 @@ Implemented from `movement/docs/15-SWIM-LOOK-TRACE.md`:
 
 Press `G` or use **Settings → Elytra: On/Off**.
 
-- Toggling on equips the glider and disables creative flight; it does **not**
-  start gliding by itself.
+- Toggling on equips the glider; it does **not** start gliding or disable
+  creative flight.
+- Creative fly/glide uses the shared jump edge and 7-tick double-tap window:
+  - first edge arms the timer and may start gliding if airborne, not flying,
+    not in liquid, not on a climbable;
+  - second edge within 7 ticks toggles creative flight and suppresses gliding
+    for that edge;
+  - while `flying` is true, gliding is rejected;
+  - to go from flying to gliding, toggle flight off, release jump, then press
+    jump again.
 - Starting requires the documented jump edge while airborne, not on a
   climbable, and not in liquid.
 - `LivingEntity.updateFallFlyingMovement` is implemented from
