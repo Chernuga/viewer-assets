@@ -170,7 +170,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BlockOverlay, createOverlayCanvas } from './viewer/engine.js?v=2';
+import { BlockOverlay, createOverlayCanvas } from './viewer/engine.js?v=3';
 import { CameraEngine } from './viewer/movement/camera.js?v=2';
 import { LookEngine } from './viewer/movement/input.js?v=2';
 import { MovementEngine } from './viewer/movement/movement.js?v=3';
@@ -6055,6 +6055,22 @@ function animate() {
   renderer.render(scene, camera);
   if (blockOverlay) {
     const fog = scene.fog;
+    const ldx = sunLight.position.x - sunLight.target.position.x;
+    const ldy = sunLight.position.y - sunLight.target.position.y;
+    const ldz = sunLight.position.z - sunLight.target.position.z;
+    const ll = Math.hypot(ldx, ldy, ldz) || 1;
+    const lightDir = [ldx / ll, ldy / ll, ldz / ll];
+    const lightGain = 0.55;
+    const lightColor = [
+      sunLight.color.r * sunLight.intensity * lightGain,
+      sunLight.color.g * sunLight.intensity * lightGain,
+      sunLight.color.b * sunLight.intensity * lightGain,
+    ];
+    const ambientColor = [
+      ambientLight.color.r * ambientLight.intensity * lightGain,
+      ambientLight.color.g * ambientLight.intensity * lightGain,
+      ambientLight.color.b * ambientLight.intensity * lightGain,
+    ];
     blockOverlay.render(
       camera,
       camera.projectionMatrix.elements,
@@ -6063,7 +6079,8 @@ function animate() {
         color: [fog.color.r, fog.color.g, fog.color.b],
         near: fog.near,
         far: fog.far,
-      } : { color: [0.02, 0.05, 0.08], near: 0, far: 10000 });
+        lightDir, lightColor, ambientColor,
+      } : { color: [0.02, 0.05, 0.08], near: 0, far: 10000, lightDir, lightColor, ambientColor });
   }
 }
 

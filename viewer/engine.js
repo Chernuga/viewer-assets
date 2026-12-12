@@ -53,6 +53,9 @@ uniform vec3 uCamera;
 uniform vec3 uFogColor;
 uniform float uFogNear;
 uniform float uFogFar;
+uniform vec3 uLightDir;
+uniform vec3 uLightColor;
+uniform vec3 uAmbientColor;
 layout(location=0) out vec4 outAccum;
 layout(location=1) out vec4 outReveal;
 void main() {
@@ -60,7 +63,8 @@ void main() {
   float alpha = tex.a * uOpacity * uTint.a;
   if (alpha < 0.004) discard;
   vec3 n = normalize(vNormal);
-  float light = 0.72 + 0.28 * max(dot(n, normalize(vec3(-0.4, 0.8, 0.45))), 0.0);
+  vec3 lightDir = normalize(uLightDir);
+  vec3 light = uAmbientColor + uLightColor * max(dot(n, lightDir), 0.0);
   vec3 color = tex.rgb * uTint.rgb * light;
   float dist = distance(vWorld, uCamera);
   float fog = clamp((dist - uFogNear) / max(uFogFar - uFogNear, 0.001), 0.0, 1.0);
@@ -358,6 +362,9 @@ export class BlockOverlay {
     gl.uniform3fv(u.uFogColor, fog.color || [0, 0, 0]);
     gl.uniform1f(u.uFogNear, fog.near ?? 0);
     gl.uniform1f(u.uFogFar, fog.far ?? 10000);
+    gl.uniform3fv(u.uLightDir, fog.lightDir || [0.4, 0.8, 0.45]);
+    gl.uniform3fv(u.uLightColor, fog.lightColor || [0.55, 0.55, 0.55]);
+    gl.uniform3fv(u.uAmbientColor, fog.ambientColor || [0.3, 0.3, 0.3]);
     gl.uniform1i(u.uTexture, 0);
     gl.activeTexture(gl.TEXTURE0);
 

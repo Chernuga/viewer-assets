@@ -135,6 +135,9 @@ Water/lava are emitted through Three.js' transparent path again. That restores:
 - per-face view-depth sorting.
 
 The OIT overlay still gives honey/slime the order-independent shells they need.
+Its translucent shading now uses the live scene sun/moon direction, sun/moon
+color and ambient light instead of a fixed studio direction. Water and lava use
+the Three.js lighting path as before.
 Its render pass now resets `depthMask`/`colorMask` before clearing the
 framebuffer; otherwise the previous OIT frame's `depthMask=false` prevented
 fully clearing depth and transparent faces disappeared depending on the prior
