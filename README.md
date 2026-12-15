@@ -172,6 +172,15 @@ The third-person player avatar now uses the correct 64x64 wide-skin layout:
 The inventory preview uses the same corrected face mapping and left-limb
 regions.
 
+### Overlay visibility culling
+
+The OIT overlay now computes a conservative world-space bounding sphere for
+each honey/slime batch and tests it against the camera frustum. If no batch
+intersects the frustum, the overlay canvas is hidden and the depth prepass,
+OIT accumulation/reveal and full-screen composite are skipped entirely. When
+a batch becomes visible again, the new frame is rendered before the canvas is
+shown, avoiding stale transparent frames.
+
 ## Movement & camera engines
 
 The creative controller now uses the movement/camera engines under

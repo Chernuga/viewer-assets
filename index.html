@@ -170,7 +170,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BlockOverlay, createOverlayCanvas } from './viewer/engine.js?v=9';
+import { BlockOverlay, createOverlayCanvas } from './viewer/engine.js?v=10';
 import { CameraEngine } from './viewer/movement/camera.js?v=2';
 import { LookEngine } from './viewer/movement/input.js?v=2';
 import { MovementEngine } from './viewer/movement/movement.js?v=3';
@@ -6077,6 +6077,18 @@ function animate() {
   sortTranslucentFaces();
   renderer.render(scene, camera);
   if (blockOverlay) {
+    // The overlay's opaque depth prepass + three OIT/composite passes are
+    // wasted when no honey/slime batch intersects the camera frustum. Hide
+    // the whole canvas in that case; when it becomes visible again, render
+    // the new frame before showing it so no stale OIT frame is exposed.
+    const overlayVisible = blockOverlay.hasVisibleTransparent(camera);
+    window.__overlayVisible = overlayVisible;
+    if (!overlayVisible) {
+      if (blockOverlay.canvas.style.display !== 'none') {
+        blockOverlay.canvas.style.display = 'none';
+      }
+      return;
+    }
     const fog = scene.fog;
     const ldx = sunLight.position.x - sunLight.target.position.x;
     const ldy = sunLight.position.y - sunLight.target.position.y;
@@ -6107,6 +6119,9 @@ function animate() {
         far: fog.far,
         lightDir, lightColor, ambientColor,
       } : { color: [0.02, 0.05, 0.08], near: 0, far: 10000, lightDir, lightColor, ambientColor });
+    if (blockOverlay.canvas.style.display === 'none') {
+      blockOverlay.canvas.style.display = 'block';
+    }
   }
 }
 

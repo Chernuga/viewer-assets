@@ -2,6 +2,8 @@
 // transparency. It deliberately owns only the translucent world pass and the
 // opaque depth prepass; the existing renderer keeps sky/UI/entities until the
 // remaining block passes are migrated.
+import { Frustum, Matrix4, Sphere, Vector3 } from 'three';
+
 const VERT = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPosition;
@@ -124,6 +126,9 @@ export class BlockOverlay {
     };
     this.quad = this.quadBuffer();
     this.textures = new Map();
+    this.bounds = new Map();
+    this._frustum = new Frustum();
+    this._projView = new Matrix4();
     this.loadingTextures = new Set();
     this.fallback = this.makeFallback();
     this.batches = { opaque: [], transparent: [] };
@@ -224,6 +229,18 @@ export class BlockOverlay {
     this.initFramebuffer();
   }
 
+  hasVisibleTransparent(camera) {
+    if (!this.batches.transparent.length) return false;
+    camera.updateMatrixWorld();
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+    this._projView.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    this._frustum.setFromProjectionMatrix(this._projView);
+    for (const b of this.batches.transparent) {
+      if (b.bounds && this._frustum.intersectsSphere(b.bounds)) return true;
+    }
+    return false;
+  }
+
   setWorld(batches) {
     const gl = this.gl;
     for (const list of [this.batches.opaque, this.batches.transparent]) {
@@ -261,7 +278,29 @@ export class BlockOverlay {
     const ibo = gl.createBuffer();
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
-    return { ...raw, vbo, ibo, count: ii, texture: this.uploadTexture(raw.image) || this.fallback };
+    // Bounds are used to skip the whole OIT pass when no honey/slime batch
+    // intersects the camera frustum. They are conservative, never false-negative.
+    let bounds = null;
+    if (raw.faces?.length) {
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (const face of raw.faces) {
+        if (face.removed || !face.corners) continue;
+        for (const c of face.corners) {
+          if (c[0] < minX) minX = c[0]; if (c[0] > maxX) maxX = c[0];
+          if (c[1] < minY) minY = c[1]; if (c[1] > maxY) maxY = c[1];
+          if (c[2] < minZ) minZ = c[2]; if (c[2] > maxZ) maxZ = c[2];
+        }
+      }
+      if (minX !== Infinity) {
+        const center = new Vector3((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
+        const dx = maxX - center.x, dy = maxY - center.y, dz = maxZ - center.z;
+        bounds = new Sphere(center, Math.hypot(dx, dy, dz));
+      }
+    }
+    const uploaded = { ...raw, vbo, ibo, count: ii, texture: this.uploadTexture(raw.image) || this.fallback, bounds };
+    this.bounds.set(uploaded, bounds);
+    return uploaded;
   }
 
   makeFallback() {
