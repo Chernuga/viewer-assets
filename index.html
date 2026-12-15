@@ -4058,9 +4058,19 @@ function updatePlayer(delta) {
 
   if (playerAvatar) {
     const speed = Math.hypot(player.vel.x, player.vel.z);
+    const walking = !player.flying && !player.swimming && !player.fallFlying;
     player.walkPhase = (player.walkPhase || 0) + speed * delta * 8;
-    const swing = Math.sin(player.walkPhase) * Math.min(0.85, speed * 3);
+    const swing = walking ? Math.sin(player.walkPhase) * Math.min(0.85, speed * 3) : 0;
     const parts = playerAvatar.userData;
+    // Lower the upper body while crouching; the collision/eye height drops
+    // from 1.8/1.62 to 1.5/1.27 in the same pose.
+    const crouchDrop = (player.sneaking && !player.flying && !player.swimming &&
+      !player.fallFlying) ? 4.8 : 0;
+    parts.body.position.y = 18 - crouchDrop;
+    parts.head.position.y = 24 - crouchDrop;
+    parts.armL.position.y = 24 - crouchDrop;
+    parts.armR.position.y = 24 - crouchDrop;
+    parts.head.rotation.x = -player.pitch;
     parts.armL.rotation.x = swing;
     parts.armR.rotation.x = -swing;
     parts.legL.rotation.x = -swing;
@@ -4457,48 +4467,60 @@ async function loadPlayerAvatar() {
   });
 
   const group = new THREE.Group();
-  group.scale.setScalar(1 / 16);
-  const addBox = (w, h, d, x, y, z, rects) => {
+  // PlayerRenderer renders the 32-pixel model at 0.9375 scale.
+  group.scale.setScalar(0.9375 / 16);
+  const addBox = (w, h, d, x, y, z, rects, pivotY = null) => {
     const geom = new THREE.BoxGeometry(w, h, d);
     const uv = geom.attributes.uv;
     for (let f = 0; f < 6; f++) {
       const [rx, ry, rw, rh] = rects[f];
       const u0 = rx / 64, u1 = (rx + rw) / 64;
-      const v0 = 1 - (ry + rh) / 64, v1 = 1 - ry / 64;
+      const vTop = 1 - ry / 64, vBottom = 1 - (ry + rh) / 64;
       const uvOff = f * 4;
-      uv.setXY(uvOff + 0, u1, v0);
-      uv.setXY(uvOff + 1, u0, v0);
-      uv.setXY(uvOff + 2, u0, v1);
-      uv.setXY(uvOff + 3, u1, v1);
+      // BoxGeometry order per face is top-left, top-right, bottom-left,
+      // bottom-right. The old mapping rotated every skin face by 180 degrees.
+      uv.setXY(uvOff + 0, u0, vTop);
+      uv.setXY(uvOff + 1, u1, vTop);
+      uv.setXY(uvOff + 2, u0, vBottom);
+      uv.setXY(uvOff + 3, u1, vBottom);
     }
     const material = new THREE.MeshBasicMaterial({
       map: skin, transparent: true, alphaTest: 0.1, side: THREE.DoubleSide,
     });
     const mesh = new THREE.Mesh(geom, material);
-    mesh.position.set(x, y, z);
     mesh.frustumCulled = false;
+    if (pivotY !== null) {
+      // Rotate limbs around the shoulder/hip instead of their centre.
+      const pivot = new THREE.Group();
+      pivot.position.set(x, pivotY, z);
+      mesh.position.set(0, y - pivotY, 0);
+      pivot.add(mesh);
+      group.add(pivot);
+      return pivot;
+    }
+    mesh.position.set(x, y, z);
     group.add(mesh);
     return mesh;
   };
 
   const head = addBox(8, 8, 8, 0, 28, 0, [
     [0, 8, 8, 8], [16, 8, 8, 8], [8, 0, 8, 8], [16, 0, 8, 8], [8, 8, 8, 8], [24, 8, 8, 8],
-  ]);
+  ], 24);
   const body = addBox(8, 12, 4, 0, 18, 0, [
     [16, 20, 4, 12], [28, 20, 4, 12], [20, 16, 8, 4], [28, 16, 8, 4], [20, 20, 8, 12], [32, 20, 8, 12],
   ]);
   const armL = addBox(4, 12, 4, -6, 18, 0, [
-    [40, 20, 4, 12], [48, 20, 4, 12], [44, 16, 4, 4], [48, 16, 4, 4], [44, 20, 4, 12], [52, 20, 4, 12],
-  ]);
+    [32, 52, 4, 12], [40, 52, 4, 12], [36, 48, 4, 4], [40, 48, 4, 4], [36, 52, 4, 12], [44, 52, 4, 12],
+  ], 24);
   const armR = addBox(4, 12, 4, 6, 18, 0, [
     [40, 20, 4, 12], [48, 20, 4, 12], [44, 16, 4, 4], [48, 16, 4, 4], [44, 20, 4, 12], [52, 20, 4, 12],
-  ]);
+  ], 24);
   const legL = addBox(4, 12, 4, -2, 6, 0, [
-    [0, 20, 4, 12], [8, 20, 4, 12], [4, 16, 4, 4], [8, 16, 4, 4], [4, 20, 4, 12], [12, 20, 4, 12],
-  ]);
+    [16, 52, 4, 12], [24, 52, 4, 12], [20, 48, 4, 4], [24, 48, 4, 4], [20, 52, 4, 12], [28, 52, 4, 12],
+  ], 12);
   const legR = addBox(4, 12, 4, 2, 6, 0, [
     [0, 20, 4, 12], [8, 20, 4, 12], [4, 16, 4, 4], [8, 16, 4, 4], [4, 20, 4, 12], [12, 20, 4, 12],
-  ]);
+  ], 12);
   group.userData = { head, body, armL, armR, legL, legR };
   group.visible = false;
   scene.add(group);
@@ -4542,12 +4564,12 @@ async function renderInventoryPlayer() {
       for (let f = 0; f < 6; f++) {
         const [rx, ry, rw, rh] = rects[f];
         const u0 = rx / 64, u1 = (rx + rw) / 64;
-        const v0 = 1 - (ry + rh) / 64, v1 = 1 - ry / 64;
+        const vTop = 1 - ry / 64, vBottom = 1 - (ry + rh) / 64;
         const uvOff = f * 4;
-        uv.setXY(uvOff + 0, u1, v0);
-        uv.setXY(uvOff + 1, u0, v0);
-        uv.setXY(uvOff + 2, u0, v1);
-        uv.setXY(uvOff + 3, u1, v1);
+        uv.setXY(uvOff + 0, u0, vTop);
+        uv.setXY(uvOff + 1, u1, vTop);
+        uv.setXY(uvOff + 2, u0, vBottom);
+        uv.setXY(uvOff + 3, u1, vBottom);
       }
       const mat = new THREE.MeshBasicMaterial({ map: skin, transparent: true, alphaTest: 0.1, side: THREE.DoubleSide });
       const mesh = new THREE.Mesh(geom, mat);
@@ -4562,13 +4584,13 @@ async function renderInventoryPlayer() {
       [16, 20, 4, 12], [28, 20, 4, 12], [20, 16, 8, 4], [28, 16, 8, 4], [20, 20, 8, 12], [32, 20, 8, 12],
     ]);
     box(4, 12, 4, -6, 18, 0, [
-      [40, 20, 4, 12], [48, 20, 4, 12], [44, 16, 4, 4], [48, 16, 4, 4], [44, 20, 4, 12], [52, 20, 4, 12],
+      [32, 52, 4, 12], [40, 52, 4, 12], [36, 48, 4, 4], [40, 48, 4, 4], [36, 52, 4, 12], [44, 52, 4, 12],
     ]);
     box(4, 12, 4, 6, 18, 0, [
       [40, 20, 4, 12], [48, 20, 4, 12], [44, 16, 4, 4], [48, 16, 4, 4], [44, 20, 4, 12], [52, 20, 4, 12],
     ]);
     box(4, 12, 4, -2, 6, 0, [
-      [0, 20, 4, 12], [8, 20, 4, 12], [4, 16, 4, 4], [8, 16, 4, 4], [4, 20, 4, 12], [12, 20, 4, 12],
+      [16, 52, 4, 12], [24, 52, 4, 12], [20, 48, 4, 4], [24, 48, 4, 4], [20, 52, 4, 12], [28, 52, 4, 12],
     ]);
     box(4, 12, 4, 2, 6, 0, [
       [0, 20, 4, 12], [8, 20, 4, 12], [4, 16, 4, 4], [8, 16, 4, 4], [4, 20, 4, 12], [12, 20, 4, 12],

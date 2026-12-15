@@ -155,6 +155,23 @@ camera angle.
 This split exists because weighted OIT is appropriate for small solid
 translucent cubes but not for a large animated connected fluid surface.
 
+### Player model
+
+The third-person player avatar now uses the correct 64x64 wide-skin layout:
+
+- Box faces map top-left/top-right/bottom-left/bottom-right to the texture
+  rectangle; the previous mapping rotated every face by 180 degrees.
+- Left arm and left leg use their own skin regions (32,48 / 16,48), not the
+  right-side regions.
+- The 32-pixel model is rendered at 0.9375 scale, matching the 1.8-block
+  player pose.
+- Arms and legs rotate around shoulder/hip pivots instead of their centers.
+- The head pitches with the view, walking is suppressed while flying/swimming,
+  and crouching lowers the upper body.
+
+The inventory preview uses the same corrected face mapping and left-limb
+regions.
+
 ## Movement & camera engines
 
 The creative controller now uses the movement/camera engines under

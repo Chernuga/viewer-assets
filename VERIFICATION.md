@@ -63,6 +63,8 @@ engines:
 - glass/ice: at day with full lighting, glass keeps transparent panes with white frame pixels and ice stays pale blue; light peak normalization prevents pale textures clipping to white
 - OIT lighting: honey is shaded from the current sun/moon direction plus ambient light; at night it darkens instead of staying self-lit
 - overlay layout: viewer, Three canvas and OIT canvas all report the same x/y/width/height (500x242 at the test viewport), so honey/slime align in windowed mode
+- player model: front/back views show an upright Steve face, teal shoulders with skin forearms, and blue trouser legs with shoes at the bottom; left limbs use their own texture regions
+- player model: model scale, head pitch, crouch offset and shoulder/hip pivots are applied in third person
 - OIT depth: honey remains visible from front, close side and far corner views after resetting depthMask before the target clear
 - transparency: only honey/slime enter the OIT batch; water/lava, glass, ice, stained/tinted glass and portals use Three's transparent path
 - glass culling: a 9x5 glass wall shows a single cleaned front grid with no OIT double-layer wash; ice renders on the same Three path
