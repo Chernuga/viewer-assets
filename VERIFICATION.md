@@ -61,6 +61,8 @@ engines:
 - elytra pitch: with forward speed, looking up produced `+2.69` y and `vy=0.265`; looking down produced `-3.78` y and `vy=-0.438`
 - OIT lighting uses full scene ambient + sun/moon intensity; the earlier 0.55 gain was removed because it made honey visibly darker than adjacent lit blocks
 - glass/ice: at day with full lighting, glass keeps transparent panes with white frame pixels and ice stays pale blue; light peak normalization prevents pale textures clipping to white
+- culling: a 2x2x2 stone cube emits 24 faces (was 36 with half the random 180-degree variants excluded from opaque neighbour checks); a 2x2x2 grass block cube emits 40 base+overlay faces
+- culling: rotated blockstate and element cullface directions are transformed before neighbour lookup
 - OIT lighting: honey is shaded from the current sun/moon direction plus ambient light; at night it darkens instead of staying self-lit
 - overlay layout: viewer, Three canvas and OIT canvas all report the same x/y/width/height (500x242 at the test viewport), so honey/slime align in windowed mode
 - player model: front/back views show an upright Steve face, teal shoulders with skin forearms, and blue trouser legs with shoes at the bottom; left limbs use their own texture regions

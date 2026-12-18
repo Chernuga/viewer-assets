@@ -2485,10 +2485,12 @@ function collectElementFaces(el, modelTextures, blockId, q, offset, skipFaces, o
 function entriesAreOpaqueCube(entries) {
   if (!entries || entries.length === 0) return false;
   for (const entry of entries) {
-    if (entry.x || entry.y) return false;
     const data = entry.data;
-    if (!data || !data.elements || data.elements.length !== 1) return false;
-    if (!isFullCubeElement(data.elements[0])) return false;
+    if (!data || !data.elements || data.elements.length === 0) return false;
+    // Rotated blockstate variants of a full cube are still opaque. Overlay
+    // elements such as grass_block_side_overlay do not change that either:
+    // require a full cube among the elements, not exactly one element.
+    if (!data.elements.some(isFullCubeElement)) return false;
   }
   return true;
 }
@@ -2667,6 +2669,17 @@ function collectBlockEntityGeometry(info) {
   return true;
 }
 
+const _cullDirVec = new THREE.Vector3();
+function rotateCullDir(d, elQuat, q) {
+  _cullDirVec.set(d[0], d[1], d[2]);
+  if (elQuat) _cullDirVec.applyQuaternion(elQuat);
+  _cullDirVec.applyQuaternion(q);
+  const ax = Math.abs(_cullDirVec.x), ay = Math.abs(_cullDirVec.y), az = Math.abs(_cullDirVec.z);
+  if (ax >= ay && ax >= az) return [Math.sign(_cullDirVec.x) || 1, 0, 0];
+  if (ay >= ax && ay >= az) return [0, Math.sign(_cullDirVec.y) || 1, 0];
+  return [0, 0, Math.sign(_cullDirVec.z) || 1];
+}
+
 async function collectBlockFaces(info, opaquePositions, fluidPositions = new Map(), blockInfo = new Map()) {
   const { id, pos, entries, properties } = info;
 
@@ -2712,6 +2725,16 @@ async function collectBlockFaces(info, opaquePositions, fluidPositions = new Map
     for (const el of data.elements) {
       let skipFaces = null;
       const selfCulling = isSelfCullingBlock(id);
+      // Blockstate/model rotations move the geometry and its cullfaces. A
+      // 180-degree stone variant must cull its south face against the south
+      // neighbour, not against the north neighbour it had before rotation.
+      let cullElQuat = null;
+      if (el.rotation) {
+        const axis = el.rotation.axis;
+        cullElQuat = new THREE.Quaternion().setFromAxisAngle(
+          axis === 'x' ? AXIS_X : axis === 'y' ? AXIS_Y : AXIS_Z,
+          THREE.MathUtils.degToRad(el.rotation.angle || 0));
+      }
       for (const fn of FACE_NAMES) {
         const face = el.faces?.[fn];
         if (!face) continue;
@@ -2719,8 +2742,9 @@ async function collectBlockFaces(info, opaquePositions, fluidPositions = new Map
         // still cull their six outer faces.
         const cullDir = face.cullface || (isFullCubeElement(el) ? fn : null);
         if (!cullDir) continue;
-        const d = FACE_DIRS[cullDir];
-        if (!d) continue;
+        const rawDir = FACE_DIRS[cullDir];
+        if (!rawDir) continue;
+        const d = rotateCullDir(rawDir, cullElQuat, q);
         const nk = `${pos.x + d[0]},${pos.y + d[1]},${pos.z + d[2]}`;
         const neighborId = blockInfo.get(nk)?.id;
         const sameBlock = selfCulling && neighborId === id;

@@ -181,6 +181,14 @@ OIT accumulation/reveal and full-screen composite are skipped entirely. When
 a batch becomes visible again, the new frame is rendered before the canvas is
 shown, avoiding stale transparent frames.
 
+### Rotated-model face culling
+
+Opaque detection now accepts rotated blockstate variants and multi-element
+overlay models such as grass_block. Cull directions are rotated by the
+blockstate/model and element rotation before looking up the neighbour. Stone's
+random 180-degree variants previously culled against the wrong neighbour,
+which could remove outside cliff faces and make solid terrain look hollow.
+
 ## Movement & camera engines
 
 The creative controller now uses the movement/camera engines under
