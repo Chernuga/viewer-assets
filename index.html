@@ -309,6 +309,12 @@ async function fetchLatestCommitSha() {
 
 const canvas = document.getElementById('webgl-canvas');
 const viewerEl = document.querySelector('.viewer');
+const IS_MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+const IS_TOUCH = new URLSearchParams(location.search).has('touch') ||
+  matchMedia('(pointer: coarse)').matches ||
+  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+document.body.classList.toggle('touch', IS_TOUCH);
+let renderScale = 1;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x071014);
 const initialWidth = viewerEl?.clientWidth || window.innerWidth;
@@ -316,7 +322,7 @@ const initialHeight = viewerEl?.clientHeight || window.innerHeight;
 const camera = new THREE.PerspectiveCamera(50, initialWidth / initialHeight, 0.1, 5000);
 camera.position.set(6, 6, 6);
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 3.0));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, IS_TOUCH ? 1.5 : 3.0) * renderScale);
 
 let blockOverlay = null;
 try {
@@ -340,7 +346,7 @@ function fitViewer() {
   lastFitH = h;
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 3.0));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, IS_TOUCH ? 1.5 : 3.0) * renderScale);
   renderer.setSize(w, h, false);
   renderer.setViewport(0, 0, w, h);
   renderer.setScissorTest(false);
@@ -3286,11 +3292,6 @@ const EYE_SMOOTH_RATE = 18;
 const COLLISION_EPS = 1e-7;
 const PLAYER_MODE_KEY = 'voxelBuilderViewMode';
 const FOV_STORAGE_KEY = 'voxelBuilderFov';
-const IS_MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
-const IS_TOUCH = new URLSearchParams(location.search).has('touch') ||
-  matchMedia('(pointer: coarse)').matches ||
-  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-document.body.classList.toggle('touch', IS_TOUCH);
 
 const player = {
   pos: new THREE.Vector3(camera.position.x, camera.position.y - EYE_HEIGHT, camera.position.z),
@@ -6142,6 +6143,31 @@ function updateEnvironmentEffects() {
   }
 }
 
+// Mobile fill-rate is dominated by dense alpha-tested foliage and high-DPR
+// frames. Start at a 1.5x effective cap and adapt the internal render scale;
+// DOM controls remain at full device resolution.
+let qualityAccum = 0, qualityFrames = 0, qualityCooldown = 0, qualityWarmup = 3;
+function adaptMobileResolution(delta) {
+  if (!IS_TOUCH || document.hidden) return;
+  if (qualityWarmup > 0) { qualityWarmup -= delta; return; }
+  if (qualityCooldown > 0) { qualityCooldown -= delta; return; }
+  if (delta > 0.25) return;
+  qualityAccum += delta;
+  qualityFrames++;
+  if (qualityAccum < 1.5) return;
+  const avg = qualityAccum / qualityFrames;
+  qualityAccum = 0;
+  qualityFrames = 0;
+  let next = renderScale;
+  if (avg > 1 / 38) next = Math.max(0.65, renderScale - 0.15);
+  else if (avg < 1 / 57 && renderScale < 1) next = Math.min(1, renderScale + 0.05);
+  if (next !== renderScale) {
+    renderScale = next;
+    qualityCooldown = 1.5;
+    fitViewer();
+  }
+}
+
 function animate() {
   requestAnimationFrame(animate);
   ensureViewport();
@@ -6167,6 +6193,7 @@ function animate() {
   updateLighting();
   updateReflections(delta);
   sortTranslucentFaces();
+  adaptMobileResolution(delta);
   renderer.resetState();
   renderer.render(scene, camera);
   if (blockOverlay) {
@@ -6850,6 +6877,8 @@ window.setThirdPersonView = (view) => {
 window.__cameraEngine = cameraEngine;
 window.__movementEngine = movementEngine;
 window.__player = player;
+window.__renderer = renderer;
+window.__getRenderScale = () => renderScale;
 window.__playerInput = playerInput;
 window.__setDayElapsed = (seconds) => { dayElapsed = Number(seconds) || 0; };
 window.__getDayElapsed = () => dayElapsed;

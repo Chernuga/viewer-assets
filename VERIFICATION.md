@@ -65,6 +65,8 @@ engines:
 - culling: rotated blockstate and element cullface directions are transformed before neighbour lookup
 - mobile controls: with ?touch=1 the control overlay rect equals visualViewport (500x320); elementFromPoint at jump top/center/bottom all returns mobileJump
 - mobile controls: synthetic sneak pointerdown/up gives sneak=true then false (hold, not toggle); jump pointerdown/up gives jump=true then false; 6px invisible hit expansion on buttons
+- mobile performance: at emulated devicePixelRatio 3, renderer pixel ratio is 1.5 and the canvas is 1200x396 for an 800x360 CSS viewport; DOM controls remain unscaled
+- mobile performance: rolling frame-time adaptive scale targets 0.65..1.0 internal scale with a 3s warm-up and 1.5s cooldown
 - OIT lighting: honey is shaded from the current sun/moon direction plus ambient light; at night it darkens instead of staying self-lit
 - overlay context: page has one canvas only; BlockOverlay uses Three's context and the main drawing-buffer size; no engine-canvas element
 - player model: front/back views show an upright Steve face, teal shoulders with skin forearms, and blue trouser legs with shoes at the bottom; left limbs use their own texture regions

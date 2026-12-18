@@ -156,6 +156,17 @@ overlay stays aligned under the command bar and in windowed mode.
 This split exists because weighted OIT is appropriate for small solid
 translucent cubes but not for a large animated connected fluid surface.
 
+### Mobile rendering scale
+
+On touch devices the internal WebGL pixel ratio is capped at 1.5, while DOM
+controls stay at full device resolution. A rolling frame-time monitor lowers
+the internal render scale in steps down to 0.65 when the average drops below
+about 38 fps, and raises it back toward 1.0 only when average frames are faster
+than about 57 fps. This targets view-dependent fill-rate drops (dense
+alpha-tested tall grass/crops/leaves filling the screen; looking at the sky is
+cheap). Heightmaps and reflections remain optional shader-cost multipliers in
+Settings.
+
 ### Player model
 
 The third-person player avatar now uses the correct 64x64 wide-skin layout:
