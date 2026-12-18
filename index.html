@@ -37,10 +37,11 @@
     body.touch .mobile-controls.visible { display:block; }
     body.touch.mobile-fullscreen .top { display:none; }
     html:fullscreen .top { display:none; }
-    .joystick { position:absolute; left:max(18px, env(safe-area-inset-left)); bottom:max(18px, env(safe-area-inset-bottom)); width:128px; height:128px; border-radius:50%; border:1px solid rgba(255,255,255,0.22); background:radial-gradient(circle, rgba(255,255,255,0.06) 0 42%, rgba(0,0,0,0.18) 43% 100%); box-shadow:0 0 0 7px rgba(0,0,0,0.10), inset 0 0 20px rgba(0,0,0,0.22); pointer-events:auto; touch-action:none; }
+    .joystick { position:absolute; left:calc(18px + env(safe-area-inset-left, 0px)); bottom:calc(28px + env(safe-area-inset-bottom, 0px)); width:128px; height:128px; border-radius:50%; border:1px solid rgba(255,255,255,0.22); background:radial-gradient(circle, rgba(255,255,255,0.06) 0 42%, rgba(0,0,0,0.18) 43% 100%); box-shadow:0 0 0 7px rgba(0,0,0,0.10), inset 0 0 20px rgba(0,0,0,0.22); pointer-events:auto; touch-action:none; }
     .joystick-knob { position:absolute; left:36px; top:36px; width:56px; height:56px; border-radius:50%; background:rgba(220,255,215,0.22); border:1px solid rgba(220,255,215,0.58); box-shadow:0 2px 10px rgba(0,0,0,0.35); transform:translate(0,0); pointer-events:none; }
-    .mobile-actions { position:absolute; right:max(18px, env(safe-area-inset-right)); bottom:max(18px, env(safe-area-inset-bottom)); width:136px; height:190px; pointer-events:none; }
-    .mobile-btn { position:absolute; pointer-events:auto; touch-action:none; border-radius:50%; border:1px solid rgba(255,255,255,0.25); background:rgba(4,16,20,0.55); color:#eaffea; font:700 10px/1 Inter,system-ui; letter-spacing:0.03em; text-transform:uppercase; box-shadow:0 2px 12px rgba(0,0,0,0.3); padding:0; }
+    .mobile-actions { position:absolute; right:calc(18px + env(safe-area-inset-right, 0px)); bottom:calc(28px + env(safe-area-inset-bottom, 0px)); width:136px; height:190px; pointer-events:none; }
+    .mobile-btn::before { content:''; position:absolute; inset:-6px; border-radius:inherit; }
+    .mobile-btn { position:absolute; pointer-events:auto; touch-action:none; -webkit-tap-highlight-color:transparent; border-radius:50%; border:1px solid rgba(255,255,255,0.25); background:rgba(4,16,20,0.55); color:#eaffea; font:700 10px/1 Inter,system-ui; letter-spacing:0.03em; text-transform:uppercase; box-shadow:0 2px 12px rgba(0,0,0,0.3); padding:0; }
     .mobile-btn.active { background:rgba(57,255,20,0.18); border-color:rgba(57,255,20,0.65); color:#b8ffb0; }
     #mobileSprint { left:0; bottom:92px; width:52px; height:44px; border-radius:12px; }
     #mobileSneak { left:0; bottom:0; width:52px; height:52px; }
@@ -153,8 +154,8 @@
       </div>
       <div class="mobile-actions">
         <button id="mobileSprint" class="mobile-btn" type="button" aria-label="Toggle sprint">Sprint</button>
-        <button id="mobileSneak" class="mobile-btn" type="button" aria-label="Toggle sneak">Sneak</button>
-        <button id="mobileJump" class="mobile-btn" type="button" aria-label="Jump or fly up">Jump</button>
+        <button id="mobileSneak" class="mobile-btn" type="button" aria-label="Hold to sneak">Sneak</button>
+        <button id="mobileJump" class="mobile-btn" type="button" aria-label="Hold jump; fly up when flying">Jump</button>
       </div>
     </div>
     <div class="hud" id="hud"></div>
@@ -356,7 +357,12 @@ function scheduleFit() {
   fitRaf = requestAnimationFrame(() => { fitRaf = 0; fitViewer(); });
 }
 window.addEventListener('resize', scheduleFit);
-if (window.visualViewport) window.visualViewport.addEventListener('resize', scheduleFit);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', scheduleFit);
+  window.visualViewport.addEventListener('resize', syncMobileViewport);
+  window.visualViewport.addEventListener('scroll', syncMobileViewport);
+}
+window.addEventListener('orientationchange', syncMobileViewport);
 if (window.ResizeObserver && viewerEl) new ResizeObserver(scheduleFit).observe(viewerEl);
 document.addEventListener('fullscreenchange', scheduleFit);
 
@@ -3342,6 +3348,8 @@ const playerInput = {
 let mobileSprintToggle = false;
 let mobileJoystickSprint = false;
 let mobileFullscreen = false;
+let mobileJumpPointerId = null;
+let mobileSneakPointerId = null;
 
 let cameraMode = 'creative';
 let elytraMode = false;
@@ -4129,6 +4137,8 @@ function clearPlayerInput() {
   playerInput.forward = playerInput.back = playerInput.left = playerInput.right = false;
   playerInput.jump = playerInput.sneak = playerInput.sprint = false;
   playerInput.forwardEdge = playerInput.jumpEdge = false;
+  mobileJumpPointerId = null;
+  mobileSneakPointerId = null;
   mobileSprintToggle = false;
   mobileJoystickSprint = false;
   resetJoystick();
@@ -4169,8 +4179,34 @@ function updateMobileControls() {
   const visible = IS_TOUCH && cameraMode === 'creative' && !settingsOpen;
   el.classList.toggle('visible', visible);
   el.setAttribute('aria-hidden', String(!visible));
-  if (!visible) resetJoystick();
+  if (!visible) {
+    resetJoystick();
+    if (IS_TOUCH) releaseMobileHolds();
+  }
+  syncMobileViewport();
   syncMobileButtons();
+}
+
+function syncMobileViewport() {
+  const el = document.getElementById('mobileControls');
+  const vv = window.visualViewport;
+  if (!el || !vv) return;
+  el.style.left = `${vv.offsetLeft}px`;
+  el.style.top = `${vv.offsetTop}px`;
+  el.style.width = `${vv.width}px`;
+  el.style.height = `${vv.height}px`;
+  el.style.right = 'auto';
+  el.style.bottom = 'auto';
+}
+
+function releaseMobileHolds() {
+  mobileJumpPointerId = null;
+  mobileSneakPointerId = null;
+  if (IS_TOUCH) {
+    playerInput.jump = false;
+    playerInput.sneak = false;
+    syncMobileButtons();
+  }
 }
 
 function setMobileFullscreen(on) {
@@ -4178,6 +4214,7 @@ function setMobileFullscreen(on) {
   document.body.classList.toggle('mobile-fullscreen', mobileFullscreen);
   if (mobileFullscreen) setSettingsOpen(false);
   updateMobileControls();
+  syncMobileViewport();
   window.dispatchEvent(new Event('resize'));
 }
 
@@ -5735,27 +5772,56 @@ mobileJump.addEventListener('pointerdown', (e) => {
   requestMobileFullscreen();
   e.preventDefault();
   e.stopPropagation();
+  if (mobileJumpPointerId !== null) return;
+  mobileJumpPointerId = e.pointerId;
+  try { mobileJump.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
   if (!playerInput.jump) playerInput.jumpEdge = true;
   playerInput.jump = true;
   syncMobileButtons();
 });
 function releaseMobileJump(e) {
   if (!IS_TOUCH) return;
+  if (e && mobileJumpPointerId !== null && e.pointerId !== mobileJumpPointerId) return;
   if (e) { e.preventDefault(); e.stopPropagation(); }
+  mobileJumpPointerId = null;
   playerInput.jump = false;
   syncMobileButtons();
 }
 mobileJump.addEventListener('pointerup', releaseMobileJump);
 mobileJump.addEventListener('pointercancel', releaseMobileJump);
-mobileJump.addEventListener('pointerleave', releaseMobileJump);
+mobileJump.addEventListener('lostpointercapture', releaseMobileJump);
 
 mobileSneak.addEventListener('pointerdown', (e) => {
   if (!IS_TOUCH) return;
   requestMobileFullscreen();
   e.preventDefault();
   e.stopPropagation();
-  playerInput.sneak = !playerInput.sneak;
+  if (mobileSneakPointerId !== null) return;
+  mobileSneakPointerId = e.pointerId;
+  try { mobileSneak.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  playerInput.sneak = true;
   syncMobileButtons();
+});
+function releaseMobileSneak(e) {
+  if (!IS_TOUCH) return;
+  if (e && mobileSneakPointerId !== null && e.pointerId !== mobileSneakPointerId) return;
+  if (e) { e.preventDefault(); e.stopPropagation(); }
+  mobileSneakPointerId = null;
+  playerInput.sneak = false;
+  syncMobileButtons();
+}
+mobileSneak.addEventListener('pointerup', releaseMobileSneak);
+mobileSneak.addEventListener('pointercancel', releaseMobileSneak);
+mobileSneak.addEventListener('lostpointercapture', releaseMobileSneak);
+
+// Fallback if fullscreen layout changes interrupt pointer capture mid-hold.
+window.addEventListener('pointerup', (e) => {
+  if (mobileJumpPointerId === e.pointerId) releaseMobileJump(e);
+  if (mobileSneakPointerId === e.pointerId) releaseMobileSneak(e);
+});
+window.addEventListener('pointercancel', (e) => {
+  if (mobileJumpPointerId === e.pointerId) releaseMobileJump(e);
+  if (mobileSneakPointerId === e.pointerId) releaseMobileSneak(e);
 });
 
 mobileSprint.addEventListener('pointerdown', (e) => {

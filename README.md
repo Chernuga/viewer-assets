@@ -351,8 +351,13 @@ On touch devices, the viewer switches to Pocket Edition-style controls: a
 left-hand movement joystick, drag-to-look on the canvas, and Jump / Sneak /
 Sprint buttons on the right. Pushing the joystick fully forward auto-sprints.
 Flight is toggled by double-tapping Jump. Pointer lock and fullscreen capture are
-skipped on touch; Sneak and Sprint are toggles. Tapping the game canvas or
-joystick enters browser fullscreen; exiting fullscreen with the browser/back
+skipped on touch; Sneak is hold-to-sneak and Sprint is a toggle. Jump and
+Sneak capture their touch pointer (with a window-level release fallback) so
+holding works while flying or moving other fingers. The controls are anchored
+to `visualViewport`, with a 28px + safe-area bottom inset and an invisible
+6px hit-area expansion, so rendered buttons and touch targets stay aligned when
+Chrome's URL/gesture bars change the visible viewport. Tapping the game canvas
+or joystick enters browser fullscreen; exiting fullscreen with the browser/back
 control restores the editor/settings bar. Opening Settings hides the touch
 controls.
 

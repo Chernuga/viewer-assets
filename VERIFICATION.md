@@ -63,6 +63,8 @@ engines:
 - glass/ice: at day with full lighting, glass keeps transparent panes with white frame pixels and ice stays pale blue; light peak normalization prevents pale textures clipping to white
 - culling: a 2x2x2 stone cube emits 24 faces (was 36 with half the random 180-degree variants excluded from opaque neighbour checks); a 2x2x2 grass block cube emits 40 base+overlay faces
 - culling: rotated blockstate and element cullface directions are transformed before neighbour lookup
+- mobile controls: with ?touch=1 the control overlay rect equals visualViewport (500x320); elementFromPoint at jump top/center/bottom all returns mobileJump
+- mobile controls: synthetic sneak pointerdown/up gives sneak=true then false (hold, not toggle); jump pointerdown/up gives jump=true then false; 6px invisible hit expansion on buttons
 - OIT lighting: honey is shaded from the current sun/moon direction plus ambient light; at night it darkens instead of staying self-lit
 - overlay context: page has one canvas only; BlockOverlay uses Three's context and the main drawing-buffer size; no engine-canvas element
 - player model: front/back views show an upright Steve face, teal shoulders with skin forearms, and blue trouser legs with shoes at the bottom; left limbs use their own texture regions
