@@ -146,12 +146,13 @@ gain made honey much darker than the surrounding lit blocks. The light is
 peak-normalized before the texture multiply so pale ice/glass textures keep
 their blue/clear hue instead of clipping to flat white in daylight. Water and lava use
 the Three.js lighting path as before.
-Its canvas is positioned inside `.viewer` and its drawing buffer is sized from
-the viewer, not the browser viewport. This keeps overlay blocks aligned under
-the command bar and in windowed mode. Its render pass now resets
-`depthMask`/`colorMask` before clearing the framebuffer; otherwise the previous OIT frame's `depthMask=false` prevented
-fully clearing depth and transparent faces disappeared depending on the prior
-camera angle.
+The overlay shares Three's WebGL2 context and main canvas. It renders its OIT
+targets, then blends the composite directly into the main framebuffer with
+straight-alpha blending; there is no second WebGL context or canvas compositing
+pass. Its render pass resets `depthMask`/`colorMask` before clearing the
+framebuffer, and Three's cached GL state is reset around the manual overlay
+commands. The shared drawing buffer is sized from the main renderer, so the
+overlay stays aligned under the command bar and in windowed mode.
 This split exists because weighted OIT is appropriate for small solid
 translucent cubes but not for a large animated connected fluid surface.
 
@@ -174,12 +175,12 @@ regions.
 
 ### Overlay visibility culling
 
-The OIT overlay now computes a conservative world-space bounding sphere for
-each honey/slime batch and tests it against the camera frustum. If no batch
-intersects the frustum, the overlay canvas is hidden and the depth prepass,
-OIT accumulation/reveal and full-screen composite are skipped entirely. When
-a batch becomes visible again, the new frame is rendered before the canvas is
-shown, avoiding stale transparent frames.
+The OIT overlay computes a conservative world-space bounding sphere for each
+honey/slime batch and tests it against the camera frustum. If no batch
+intersects the frustum, the depth prepass, OIT accumulation/reveal and
+full-screen composite are skipped entirely. The shared main canvas is already
+visible, so nothing needs hiding; the next frame with honey/slime renders the
+overlay before presenting.
 
 ### Rotated-model face culling
 

@@ -170,7 +170,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BlockOverlay, createOverlayCanvas } from './viewer/engine.js?v=10';
+import { BlockOverlay } from './viewer/engine.js?v=11';
 import { CameraEngine } from './viewer/movement/camera.js?v=2';
 import { LookEngine } from './viewer/movement/input.js?v=2';
 import { MovementEngine } from './viewer/movement/movement.js?v=3';
@@ -319,9 +319,11 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 3.0));
 
 let blockOverlay = null;
 try {
-  const engineCanvas = createOverlayCanvas(viewerEl);
-  blockOverlay = new BlockOverlay(engineCanvas);
-  blockOverlay.resize(initialWidth, initialHeight);
+  // Share Three's WebGL2 context and canvas. The overlay renders its OIT and
+  // composites directly into the main framebuffer, removing the second
+  // context, second canvas and browser canvas-compositing pass.
+  blockOverlay = new BlockOverlay(renderer.getContext());
+  blockOverlay.resize(renderer.domElement.width, renderer.domElement.height);
   window.__blockOverlay = blockOverlay;
 } catch (err) {
   console.warn('Custom WebGL2 block renderer unavailable:', err);
@@ -341,7 +343,7 @@ function fitViewer() {
   renderer.setSize(w, h, false);
   renderer.setViewport(0, 0, w, h);
   renderer.setScissorTest(false);
-  if (blockOverlay) blockOverlay.resize(w, h);
+  if (blockOverlay) blockOverlay.resize(renderer.domElement.width, renderer.domElement.height);
 }
 function ensureViewport() {
   if (!viewerEl) return;
@@ -6099,6 +6101,7 @@ function animate() {
   updateLighting();
   updateReflections(delta);
   sortTranslucentFaces();
+  renderer.resetState();
   renderer.render(scene, camera);
   if (blockOverlay) {
     // The overlay's opaque depth prepass + three OIT/composite passes are
@@ -6107,12 +6110,7 @@ function animate() {
     // the new frame before showing it so no stale OIT frame is exposed.
     const overlayVisible = blockOverlay.hasVisibleTransparent(camera);
     window.__overlayVisible = overlayVisible;
-    if (!overlayVisible) {
-      if (blockOverlay.canvas.style.display !== 'none') {
-        blockOverlay.canvas.style.display = 'none';
-      }
-      return;
-    }
+    if (!overlayVisible) return;
     const fog = scene.fog;
     const ldx = sunLight.position.x - sunLight.target.position.x;
     const ldy = sunLight.position.y - sunLight.target.position.y;
@@ -6143,9 +6141,9 @@ function animate() {
         far: fog.far,
         lightDir, lightColor, ambientColor,
       } : { color: [0.02, 0.05, 0.08], near: 0, far: 10000, lightDir, lightColor, ambientColor });
-    if (blockOverlay.canvas.style.display === 'none') {
-      blockOverlay.canvas.style.display = 'block';
-    }
+    // The overlay used raw WebGL state; clear Three's cached state before
+    // the next main render.
+    renderer.resetState();
   }
 }
 

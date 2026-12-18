@@ -1,7 +1,7 @@
-// Minimal custom WebGL2 block overlay with weighted-blended order-independent
-// transparency. It deliberately owns only the translucent world pass and the
-// opaque depth prepass; the existing renderer keeps sky/UI/entities until the
-// remaining block passes are migrated.
+// Custom WebGL2 block overlay with weighted-blended order-independent
+// transparency. It shares Three's WebGL2 context/canvas and owns only the
+// honey/slime translucent world pass plus its opaque depth prepass; the
+// composite is blended directly into the main framebuffer.
 import { Frustum, Matrix4, Sphere, Vector3 } from 'three';
 
 const VERT = `#version 300 es
@@ -105,18 +105,10 @@ void main() {
 }`;
 
 export class BlockOverlay {
-  constructor(canvas) {
-    this.canvas = canvas;
-    const gl = canvas.getContext('webgl2', {
-      alpha: true,
-      premultipliedAlpha: false,
-      antialias: false,
-      depth: false,
-      stencil: false,
-      powerPreference: 'high-performance',
-    });
-    if (!gl) throw new Error('WebGL2 unavailable for custom block renderer');
+  constructor(gl) {
+    if (!gl) throw new Error('WebGL2 context unavailable for custom block renderer');
     this.gl = gl;
+    this.canvas = gl.canvas || null;
     this.lastError = 0;
     this.float = !!gl.getExtension('EXT_color_buffer_float');
     this.programs = {
@@ -132,8 +124,8 @@ export class BlockOverlay {
     this.loadingTextures = new Set();
     this.fallback = this.makeFallback();
     this.batches = { opaque: [], transparent: [] };
-    this.width = 0;
-    this.height = 0;
+    this.width = Math.max(1, gl.drawingBufferWidth || gl.canvas?.width || 1);
+    this.height = Math.max(1, gl.drawingBufferHeight || gl.canvas?.height || 1);
     this.fbo = null;
     this.initFramebuffer();
   }
@@ -214,18 +206,13 @@ export class BlockOverlay {
   }
 
   resize(width, height) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 3);
-    const w = Math.max(1, Math.floor(width * dpr));
-    const h = Math.max(1, Math.floor(height * dpr));
+    // The overlay shares the main WebGL canvas, so these are drawing-buffer
+    // pixels, not CSS pixels. Never resize the canvas here.
+    const w = Math.max(1, Math.floor(width || this.gl.drawingBufferWidth || 1));
+    const h = Math.max(1, Math.floor(height || this.gl.drawingBufferHeight || 1));
     if (w === this.width && h === this.height) return;
     this.width = w;
     this.height = h;
-    this.canvas.width = w;
-    this.canvas.height = h;
-    // Match the parent .viewer, not the browser viewport. With the command
-    // bar visible, 100vw/100vh stretched/misaligned the translucent overlay.
-    this.canvas.style.width = '100%';
-    this.canvas.style.height = '100%';
     this.initFramebuffer();
   }
 
@@ -373,6 +360,8 @@ export class BlockOverlay {
     const { fbo, accum, reveal } = this.fbo;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.viewport(0, 0, this.width, this.height);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.CULL_FACE);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
     // The previous frame's OIT depth pass leaves depth writes disabled. Reset
     // the masks before clearing or the depth buffer keeps stale values and
@@ -442,11 +431,19 @@ export class BlockOverlay {
       gl.uniform1f(u.uOpacity, b.opacity ?? 1);
       gl.drawElements(gl.TRIANGLES, b.count, gl.UNSIGNED_INT, 0);
     }
-    // Composite OIT over transparent canvas.
+    // Composite OIT directly into the main WebGL canvas. The old overlay was
+    // a separate transparent canvas, where the browser did this blend. In the
+    // shared framebuffer we must do straight-alpha blending explicitly.
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.width, this.height);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.CULL_FACE);
     gl.disable(gl.DEPTH_TEST);
-    gl.disable(gl.BLEND);
+    gl.colorMask(true, true, true, true);
+    gl.depthMask(true);
+    gl.enable(gl.BLEND);
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.programs.composite.p);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
     gl.enableVertexAttribArray(0);
@@ -459,6 +456,7 @@ export class BlockOverlay {
     gl.uniform1i(this.programs.composite.uniforms.uReveal, 1);
     this.errReveal = gl.getError();
     gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.disable(gl.BLEND);
     this.lastError = gl.getError();
   }
 
@@ -467,12 +465,4 @@ export class BlockOverlay {
     gl.uniformMatrix4fv(program.uniforms.uProjection, false, projection);
     gl.uniformMatrix4fv(program.uniforms.uView, false, view);
   }
-}
-
-export function createOverlayCanvas(parent) {
-  const c = document.createElement('canvas');
-  c.id = 'engine-canvas';
-  c.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1;image-rendering:pixelated;';
-  parent.appendChild(c);
-  return c;
 }

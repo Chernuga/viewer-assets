@@ -64,10 +64,11 @@ engines:
 - culling: a 2x2x2 stone cube emits 24 faces (was 36 with half the random 180-degree variants excluded from opaque neighbour checks); a 2x2x2 grass block cube emits 40 base+overlay faces
 - culling: rotated blockstate and element cullface directions are transformed before neighbour lookup
 - OIT lighting: honey is shaded from the current sun/moon direction plus ambient light; at night it darkens instead of staying self-lit
-- overlay layout: viewer, Three canvas and OIT canvas all report the same x/y/width/height (500x242 at the test viewport), so honey/slime align in windowed mode
+- overlay context: page has one canvas only; BlockOverlay uses Three's context and the main drawing-buffer size; no engine-canvas element
 - player model: front/back views show an upright Steve face, teal shoulders with skin forearms, and blue trouser legs with shoes at the bottom; left limbs use their own texture regions
 - player model: model scale, head pitch, crouch offset and shoulder/hip pivots are applied in third person
-- overlay culling: stone-only scene -> overlay visible=false and canvas display=none; honey in view -> visible=true/display=block; honey behind camera -> visible=false/display=none
+- overlay culling: stone-only scene -> overlay visible=false; honey in view -> visible=true; honey behind camera -> visible=false; main canvas remains visible throughout
+- shared-context rendering: honey/slime composite blends over the Three scene; glass/ice/water still render through Three when no OIT batch is visible
 - OIT depth: honey remains visible from front, close side and far corner views after resetting depthMask before the target clear
 - transparency: only honey/slime enter the OIT batch; water/lava, glass, ice, stained/tinted glass and portals use Three's transparent path
 - glass culling: a 9x5 glass wall shows a single cleaned front grid with no OIT double-layer wash; ice renders on the same Three path
