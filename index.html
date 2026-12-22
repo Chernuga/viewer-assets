@@ -4527,10 +4527,20 @@ document.addEventListener('fullscreenchange', () => {
 
 function requestPointerLock() {
   if (cameraMode !== 'creative' || pointerLocked) return;
+  const legacyLock = () => {
+    try {
+      const p = canvas.requestPointerLock();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (err) { /* pointer lock is optional */ }
+  };
   try {
-    const p = canvas.requestPointerLock();
-    if (p && typeof p.catch === 'function') p.catch(() => {});
-  } catch (err) { /* pointer lock is optional */ }
+    // Minecraft receives relative mouse motion, not desktop-accelerated
+    // cursor movement. Ask Chromium for unadjusted movement so movementX/Y
+    // uses the physical relative units behind the Java MouseHandler formula.
+    // Older browsers reject the option; fall back to a regular pointer lock.
+    const p = canvas.requestPointerLock({ unadjustedMovement: true });
+    if (p && typeof p.catch === 'function') p.catch(legacyLock);
+  } catch (err) { legacyLock(); }
 }
 
 /* Ctrl+W/A/D are browser shortcut keys. The Keyboard Lock API can hand them to

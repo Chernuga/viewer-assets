@@ -116,6 +116,12 @@ large-delta filters made normal fast mouse motion gradually slow the camera or
 stop it for an event even though the renderer was still running at full FPS.
 
 `window.__mouseStats` records `ignoredFirst`, `applied` and the last raw delta.
+Pointer lock is requested with `{ unadjustedMovement: true }` so Chromium
+disables OS mouse acceleration, matching the relative units used by Java
+`MouseHandler`; browsers that reject the option fall back to normal pointer
+lock. This is the remaining source of a "100% sensitivity feels faster" result:
+with accelerated pointer lock the browser's `movementX/Y` is not the raw unit
+used by the Minecraft formula.
 
 ## Transparent rendering split
 
