@@ -6565,12 +6565,20 @@ const OCC_UNIT_CUBE = [
 ];
 let occState = null;
 const OCC_DISABLED = new URLSearchParams(location.search).has('noocc');
+const OCC_QUERY_BUDGET = 16;
 let occLastX = NaN, occLastY = NaN, occLastZ = NaN, occLastQx = 0, occLastQy = 0, occLastQz = 0, occLastQw = 1;
+let occLastFov = NaN, occLastAspect = NaN;
+let occStableView = false;
+let occPendingCount = 0;
+let occNeedsCount = 0;
+let occHiddenCount = 0;
 const occQueries = new Map();
 const occFrustum = new THREE.Frustum();
 const occProjView = new THREE.Matrix4();
+const _occScreenPoint = new THREE.Vector3();
+
 function occBoxFullyOnScreen(box) {
-  const p = new THREE.Vector3();
+  const p = _occScreenPoint;
   for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
     p.set(x, y, z).applyMatrix4(camera.matrixWorldInverse);
     if (p.z >= -camera.near) return false;
@@ -6618,11 +6626,10 @@ function initOcclusionQueries() {
     uView: gl.getUniformLocation(program, 'uView'),
     uMin: gl.getUniformLocation(program, 'uMin'),
     uMax: gl.getUniformLocation(program, 'uMax'),
-    hidden: 0, queries: 0,
   };
 }
 
-function clearOcclusionCulling() {
+function deleteOcclusionQueries() {
   if (occState) {
     const gl = occState.gl;
     for (const rec of occQueries.values()) {
@@ -6630,122 +6637,149 @@ function clearOcclusionCulling() {
     }
   }
   occQueries.clear();
+  occPendingCount = 0;
+  occNeedsCount = 0;
+  occHiddenCount = 0;
+}
+
+function clearOcclusionCulling() {
+  deleteOcclusionQueries();
+  occStableView = false;
   for (const chunk of worldChunks.values()) {
     for (const mesh of chunk.meshes) mesh.visible = true;
   }
 }
 
+// The camera must be still for occlusion to be evaluated. On any real motion
+// we show the normal frustum-culled world; this avoids re-running an N-chunk
+// query pass on every frame and removes the web of per-frame query allocs and
+// draw calls that made orbit/look motion hitch. The old cached result set is
+// deliberately invalidated rather than reused for a stale camera pose.
+function resetOcclusionView() {
+  deleteOcclusionQueries();
+  for (const [key, chunk] of worldChunks) {
+    occQueries.set(key, { query: null, occluded: false, needsQuery: true });
+    for (const mesh of chunk.meshes) mesh.visible = true;
+  }
+  occNeedsCount = occQueries.size;
+}
+
 function updateOcclusionCulling() {
   if (OCC_DISABLED) {
-    for (const chunk of worldChunks.values()) for (const mesh of chunk.meshes) mesh.visible = true;
+    if (!occStableView) {
+      for (const chunk of worldChunks.values()) for (const mesh of chunk.meshes) mesh.visible = true;
+      occStableView = true;
+    }
     return;
   }
   if (!worldChunks.size) { if (occQueries.size) clearOcclusionCulling(); return; }
   if (!occState) occState = initOcclusionQueries();
   const st = occState;
   if (!st) return;
-  const gl = st.gl;
 
-  // A camera jump invalidates every cached visibility result. This is what
-  // prevents chunks that were hidden in the old view from staying missing
-  // when they enter the new view at the screen edge.
   const mdx = camera.position.x - occLastX;
   const mdy = camera.position.y - occLastY;
   const mdz = camera.position.z - occLastZ;
   const mdot = Math.abs(
     camera.quaternion.x * occLastQx + camera.quaternion.y * occLastQy +
     camera.quaternion.z * occLastQz + camera.quaternion.w * occLastQw);
-  if (!Number.isFinite(mdx) || mdx * mdx + mdy * mdy + mdz * mdz > 1.0 || mdot < 0.997) {
-    for (const rec of occQueries.values()) rec.occluded = false;
-  }
+  const moved = !Number.isFinite(mdx) || mdx * mdx + mdy * mdy + mdz * mdz > 1e-4 || mdot < 0.999999;
   occLastX = camera.position.x; occLastY = camera.position.y; occLastZ = camera.position.z;
   occLastQx = camera.quaternion.x; occLastQy = camera.quaternion.y; occLastQz = camera.quaternion.z; occLastQw = camera.quaternion.w;
+  const projectionChanged = camera.fov !== occLastFov || camera.aspect !== occLastAspect;
+  occLastFov = camera.fov; occLastAspect = camera.aspect;
+
+  // A moving camera invalidates every cached result (no stale chunks at the
+  // screen edge). We reset once per movement, not once per moved frame.
+  if (moved || projectionChanged) {
+    if (occStableView || occQueries.size !== worldChunks.size) resetOcclusionView();
+    occStableView = false;
+    window.__occlusionStats = { chunks: worldChunks.size, hidden: 0, queries: 0,
+      pending: 0, needs: occNeedsCount, stable: false };
+    return;
+  }
+  occStableView = true;
+  if (occQueries.size !== worldChunks.size) resetOcclusionView();
+  if (occPendingCount === 0 && occNeedsCount === 0) {
+    window.__occlusionStats = { chunks: worldChunks.size, hidden: occHiddenCount, queries: 0,
+      pending: 0, needs: 0, stable: true };
+    return;
+  }
+
+  const gl = st.gl;
   camera.updateMatrixWorld();
   camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
 
-  // Resolve previous-frame queries.
-  for (const [key, rec] of occQueries) {
-    if (!rec.query) continue;
-    if (gl.getQueryParameter(rec.query, gl.QUERY_RESULT_AVAILABLE)) {
-      const visible = gl.getQueryParameter(rec.query, gl.QUERY_RESULT) !== 0;
-      gl.deleteQuery(rec.query);
-      rec.query = null;
-      if (visible) {
-        rec.occluded = false;
-      } else {
-        // Do not hide a chunk using a result from an old camera view; fast
-        // turns would otherwise make newly visible chunks pop in a frame late.
-        const dx = camera.position.x - (rec.viewX ?? camera.position.x);
-        const dy = camera.position.y - (rec.viewY ?? camera.position.y);
-        const dz = camera.position.z - (rec.viewZ ?? camera.position.z);
-        const dot = Math.abs(
-          camera.quaternion.x * (rec.qx ?? camera.quaternion.x) +
-          camera.quaternion.y * (rec.qy ?? camera.quaternion.y) +
-          camera.quaternion.z * (rec.qz ?? camera.quaternion.z) +
-          camera.quaternion.w * (rec.qw ?? camera.quaternion.w));
-        const stable = dx * dx + dy * dy + dz * dz < 1.0 && dot > 0.997;
+  // Resolve queries that completed since the previous frame.
+  if (occPendingCount > 0) {
+    for (const [key, rec] of occQueries) {
+      if (!rec.query) continue;
+      if (gl.getQueryParameter(rec.query, gl.QUERY_RESULT_AVAILABLE)) {
+        const visible = gl.getQueryParameter(rec.query, gl.QUERY_RESULT) !== 0;
+        gl.deleteQuery(rec.query);
+        rec.query = null;
+        occPendingCount--;
         const chunk = worldChunks.get(key);
-        rec.occluded = stable && !!chunk && occBoxFullyOnScreen(chunk.box);
+        rec.occluded = !visible && !!chunk && occBoxFullyOnScreen(chunk.box);
+        if (rec.occluded) {
+          for (const mesh of chunk.meshes) mesh.visible = false;
+          occHiddenCount++;
+        }
       }
     }
-  }
-  for (const key of [...occQueries.keys()]) {
-    if (!worldChunks.has(key)) {
-      const rec = occQueries.get(key);
-      if (rec.query) gl.deleteQuery(rec.query);
-      occQueries.delete(key);
-    }
-  }
-  st.hidden = 0;
-  for (const [key, chunk] of worldChunks) {
-    let rec = occQueries.get(key);
-    if (!rec) { rec = { query: null, occluded: false, viewX: 0, viewY: 0, viewZ: 0, qx: 0, qy: 0, qz: 0, qw: 1 }; occQueries.set(key, rec); }
-    if (rec.occluded && !occBoxFullyOnScreen(chunk.box)) rec.occluded = false;
-    for (const mesh of chunk.meshes) mesh.visible = !rec.occluded;
-    if (rec.occluded) st.hidden++;
   }
 
   occProjView.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   occFrustum.setFromProjectionMatrix(occProjView);
 
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
-  gl.disable(gl.SCISSOR_TEST);
-  gl.disable(gl.CULL_FACE);
-  gl.disable(gl.BLEND);
-  gl.enable(gl.DEPTH_TEST);
-  gl.depthFunc(gl.LEQUAL);
-  gl.depthMask(false);
-  gl.colorMask(false, false, false, false);
-  gl.useProgram(st.program);
-  gl.uniformMatrix4fv(st.uProjection, false, camera.projectionMatrix.elements);
-  gl.uniformMatrix4fv(st.uView, false, camera.matrixWorldInverse.elements);
-  gl.bindVertexArray(st.vao);
-  gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-  st.queries = 0;
-  for (const [key, chunk] of worldChunks) {
-    if (!occFrustum.intersectsBox(chunk.box)) continue;
-    const rec = occQueries.get(key);
-    if (!rec || rec.query) continue;
-    rec.query = gl.createQuery();
-    // Pad the query hull slightly so coplanar visible chunk faces (for example
-    // a flat stone plane) cannot lose a LEQUAL depth tie to their own pixels.
-    const occPad = 0.5;
-    gl.uniform3f(st.uMin, chunk.box.min.x - occPad, chunk.box.min.y - occPad, chunk.box.min.z - occPad);
-    gl.uniform3f(st.uMax, chunk.box.max.x + occPad, chunk.box.max.y + occPad, chunk.box.max.z + occPad);
-    gl.beginQuery(gl.ANY_SAMPLES_PASSED, rec.query);
-    gl.drawArrays(gl.TRIANGLES, 0, 36);
-    gl.endQuery(gl.ANY_SAMPLES_PASSED);
-    rec.viewX = camera.position.x; rec.viewY = camera.position.y; rec.viewZ = camera.position.z;
-    rec.qx = camera.quaternion.x; rec.qy = camera.quaternion.y; rec.qz = camera.quaternion.z; rec.qw = camera.quaternion.w;
-    st.queries++;
+  let issued = 0;
+  if (occNeedsCount > 0) {
+    // Only a small budget is submitted per frame. A large world is accumulated
+    // over multiple still frames instead of producing one visible device stall.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(false);
+    gl.colorMask(false, false, false, false);
+    gl.useProgram(st.program);
+    gl.uniformMatrix4fv(st.uProjection, false, camera.projectionMatrix.elements);
+    gl.uniformMatrix4fv(st.uView, false, camera.matrixWorldInverse.elements);
+    gl.bindVertexArray(st.vao);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    for (const [key, chunk] of worldChunks) {
+      const rec = occQueries.get(key);
+      if (!rec || !rec.needsQuery) continue;
+      if (!occFrustum.intersectsBox(chunk.box)) {
+        rec.needsQuery = false;
+        occNeedsCount--;
+        continue;
+      }
+      if (issued >= OCC_QUERY_BUDGET) break;
+      rec.needsQuery = false;
+      occNeedsCount--;
+      rec.query = gl.createQuery();
+      occPendingCount++;
+      // Pad slightly so coplanar visible faces cannot lose a LEQUAL depth tie.
+      const occPad = 0.5;
+      gl.uniform3f(st.uMin, chunk.box.min.x - occPad, chunk.box.min.y - occPad, chunk.box.min.z - occPad);
+      gl.uniform3f(st.uMax, chunk.box.max.x + occPad, chunk.box.max.y + occPad, chunk.box.max.z + occPad);
+      gl.beginQuery(gl.ANY_SAMPLES_PASSED, rec.query);
+      gl.drawArrays(gl.TRIANGLES, 0, 36);
+      gl.endQuery(gl.ANY_SAMPLES_PASSED);
+      issued++;
+    }
+    gl.bindVertexArray(null);
+    gl.colorMask(true, true, true, true);
+    gl.depthMask(true);
+    renderer.resetState();
   }
-  gl.bindVertexArray(null);
-  gl.colorMask(true, true, true, true);
-  gl.depthMask(true);
-  window.__occlusionStats = { chunks: worldChunks.size, hidden: st.hidden, queries: st.queries };
-  renderer.resetState();
+  window.__occlusionStats = { chunks: worldChunks.size, hidden: occHiddenCount, queries: issued,
+    pending: occPendingCount, needs: occNeedsCount, stable: true };
 }
 
 let translucentSortTimer = 1;

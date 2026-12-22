@@ -67,9 +67,10 @@ engines:
 - mobile controls: synthetic sneak pointerdown/up gives sneak=true then false (hold, not toggle); jump pointerdown/up gives jump=true then false; 6px invisible hit expansion on buttons
 - resolution: at emulated devicePixelRatio 4 the renderer uses pixelRatio=4 and a 3200x1056 canvas for an 800x360 CSS viewport; no DPR cap or adaptive scale
 - mobile performance: stock Lambert block materials skip heightmap/reflection shaders and translucent sorting is throttled to 15 Hz; leaves keep all faces on mobile
-- chunk occlusion: a 32x32x32 stone block test produced 8 chunks, 3 hidden and 8 active occlusion queries with the closed query hull; a water-over-stone test kept all chunks visible (hidden=0) so transparent water did not occlude the floor
-- chunk occlusion: stale false results are rejected when the camera moved >1 block or rotated more than a few degrees during the query; chunks not fully inside the central viewport are never occlusion-hidden
-- chunk occlusion: a 64x64 stone plane with the player at its centre (16 chunks) reports hidden=0 and renders fully; a 32x32x32 stone cube reports 8 chunks, hidden=3
+- chunk occlusion: a 32x32x32 stone block test produced 8 chunks; after the camera stopped, the budgeted query pass settled at `hidden=3, queries=0, pending=0, needs=0, stable=true` with the closed/padded hull; a water-over-stone test kept all chunks visible so transparent water did not occlude the floor
+- chunk occlusion: with the camera continuously rotating (`yaw += 0.02` every 16 ms), stats stayed `hidden=0, queries=0, pending=0, stable=false`; after stopping they settled again at a new view's `hidden=4, queries=0, pending=0, needs=0, stable=true`
+- chunk occlusion: query budget is 16 per still frame; movement, FOV changes and world clears invalidate cached visibility and delete pending queries; chunks not fully inside the central viewport are never occlusion-hidden
+- chunk occlusion: the 64x64 stone plane with the player at its centre still reports hidden=0 and renders fully
 - FPS counter: visible in the game viewport; `window.__fps()` and the HUD both reported 60 at 60 Hz
 - mobile hardware input: with `?touch=1`, synthetic 50 px mouse drag changed yaw by -0.1309 rad at sensitivity 0.5, clicking/blurring released the command textarea, and keyboard W produced forward=true then false; mobile controls stay visible
 - OIT lighting: honey is shaded from the current sun/moon direction plus ambient light; at night it darkens instead of staying self-lit

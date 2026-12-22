@@ -194,20 +194,33 @@ world-space AABB, so Three's normal frustum culling can reject offscreen
 chunks instead of only testing one whole-world material mesh.
 
 After the opaque scene is rendered, WebGL2 `ANY_SAMPLES_PASSED` occlusion
-queries draw each in-frustum chunk's AABB against the depth buffer. The query
-hull must be the full closed cube; an open hull drops faces and makes chunks
-look wrongly occluded. Fully occluded chunks are hidden on the next frame;
-results are asynchronous and conservative (an AABB that intersects an occluder
-stays visible). A false result is ignored if the camera moved more than one
-block or rotated more than a few degrees while the query was in flight, so
-newly visible chunks do not pop in a frame late. Chunks whose AABB is not fully
-inside the central viewport are never occlusion-hidden; this prevents
-screen-edge chunks (and a flat plane seen from its middle) from developing
-missing triangles. The query hull is padded by 0.5 block to break coplanar
-depth ties in favor of keeping geometry visible. Transparent
-Three materials do not write depth, so water/glass cannot falsely occlude
-terrain behind them. Opaque/cutout terrain writes depth normally. This affects
-the main Three path; the honey/slime OIT overlay still uses whole-batch bounds.
+queries can test chunk AABBs against the depth buffer. The query hull must be
+the full closed cube; an open hull drops faces and makes chunks look wrongly
+occluded. Results are asynchronous and conservative (an AABB that intersects an
+occluder stays visible). Chunks whose AABB is not fully inside the central
+viewport are never occlusion-hidden; this prevents screen-edge chunks (and a
+flat plane seen from its middle) from developing missing triangles. The query
+hull is padded by 0.5 block to break coplanar depth ties in favor of keeping
+geometry visible. Transparent Three materials do not write depth, so
+water/glass cannot falsely occlude terrain behind them.
+
+The pass is intentionally kept off the hot camera-motion path:
+
+- any meaningful camera movement (or a projection/FOV change) invalidates all
+  cached occlusion state at once and shows the normal frustum-culled world;
+  no occlusion queries run while the camera is moving;
+- once the camera is still, each chunk is queried once for that view, with at
+  most 16 queries submitted per frame; large worlds accumulate over still
+  frames instead of submitting a full-world burst in one frame;
+- a stable, fully resolved view submits zero queries per frame, so ordinary
+  idle rendering has no occlusion-query overhead;
+- pending queries are deleted on movement/renderer state changes, and query
+  objects are released after their results are read.
+
+This replaces the old always-every-frame query pass (which created a query
+object for every in-frustum chunk every frame and caused device stutters).
+`window.__occlusionStats` exposes `chunks`, `hidden`, `queries`, `pending`,
+`needs` and `stable`. The honey/slime OIT overlay still uses whole-batch bounds.
 
 Flat grass/crops are modeled as crossed planes and must remain `DoubleSide`;
 a single plane is one surface and costs the same whether viewed from the front
