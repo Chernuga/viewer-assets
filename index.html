@@ -29,6 +29,7 @@
     .viewer { flex:1 1 0; min-width:0; min-height:0; position:relative; }
     #webgl-canvas { display:block; width:100%; height:100%; }
     .hud { position:absolute; left:12px; bottom:12px; padding:8px 10px; border-radius:10px; background:var(--glass); font-size:12px; backdrop-filter: blur(6px); pointer-events:none; white-space:pre-line; line-height:1.5; }
+    #fpsCounter { position:absolute; top:8px; left:8px; z-index:22; padding:5px 8px; border-radius:7px; background:rgba(4,16,20,0.55); border:1px solid rgba(255,255,255,0.14); color:#b8ffb0; font:700 11px/1 monospace; letter-spacing:0.04em; pointer-events:none; user-select:none; }
     #crosshair { position:absolute; left:50%; top:50%; width:20px; height:20px; transform:translate(-50%,-50%); pointer-events:none; display:none; z-index:5; }
     #crosshair::before, #crosshair::after { content:''; position:absolute; background:#fff; mix-blend-mode:exclusion; box-shadow:0 0 1px rgba(0,0,0,0.35); }
     #crosshair::before { left:9px; top:0; width:2px; height:20px; }
@@ -147,6 +148,7 @@
   </div>
   <div class="viewer">
     <canvas id="webgl-canvas"></canvas>
+    <div id="fpsCounter" aria-live="off">-- FPS</div>
     <div id="crosshair"></div>
     <div id="mobileControls" class="mobile-controls" aria-hidden="true">
       <div id="joystick" class="joystick" aria-label="Movement joystick">
@@ -4241,7 +4243,7 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 function requestPointerLock() {
-  if (IS_TOUCH || cameraMode !== 'creative' || pointerLocked) return;
+  if (cameraMode !== 'creative' || pointerLocked) return;
   try {
     const p = canvas.requestPointerLock();
     if (p && typeof p.catch === 'function') p.catch(() => {});
@@ -4257,7 +4259,6 @@ function disableKeyboardLock() {
 }
 
 function enterImmersiveCapture() {
-  if (IS_TOUCH) return;
   let fullscreenRequest = null;
   if (navigator.keyboard && typeof navigator.keyboard.lock === 'function' && !document.fullscreenElement) {
     try { fullscreenRequest = document.documentElement.requestFullscreen(); } catch (err) { /* ignore */ }
@@ -5652,8 +5653,10 @@ document.addEventListener('fullscreenchange', () => {
   if (!document.fullscreenElement) disableKeyboardLock();
 });
 
-canvas.addEventListener('click', () => {
-  if (!IS_TOUCH && cameraMode === 'creative') enterImmersiveCapture();
+canvas.addEventListener('click', (e) => {
+  const pointerType = e.pointerType || lastCanvasPointerType;
+  if (pointerType === 'touch') return;
+  if (cameraMode === 'creative') enterImmersiveCapture();
 });
 canvas.addEventListener('contextmenu', (e) => {
   if (IS_TOUCH) e.preventDefault();
@@ -5687,6 +5690,8 @@ const joystickEl = document.getElementById('joystick');
 const joystickKnob = document.getElementById('joystickKnob');
 let joystickPointerId = null;
 let lookPointerId = null;
+let lookPointerType = 'touch';
+let lastCanvasPointerType = 'mouse';
 let lookX = 0, lookY = 0;
 
 function updateJoystickFromPointer(e) {
@@ -5741,14 +5746,24 @@ joystickEl.addEventListener('pointerup', releaseJoystick);
 joystickEl.addEventListener('pointercancel', releaseJoystick);
 
 canvas.addEventListener('pointerdown', (e) => {
-  if (!IS_TOUCH || e.pointerType !== 'touch' || cameraMode !== 'creative') return;
+  if (cameraMode !== 'creative') return;
+  lastCanvasPointerType = e.pointerType || 'mouse';
+  const pointerType = e.pointerType || 'mouse';
+  const touchLook = pointerType === 'touch' && IS_TOUCH;
+  const mobileMouseLook = pointerType !== 'touch' && IS_TOUCH && !pointerLocked;
+  if (!touchLook && !mobileMouseLook) return;
   if (settingsPanel.classList.contains('open')) {
     setSettingsOpen(false);
     return;
   }
-  requestMobileFullscreen();
-  e.preventDefault();
+  // Clicking the game with a hardware keyboard attached must release any
+  // hidden text field so W/A/S/D/Space reach the game handler.
+  const active = document.activeElement;
+  if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) active.blur();
+  if (touchLook) requestMobileFullscreen();
+  if (pointerType === 'touch') e.preventDefault();
   lookPointerId = e.pointerId;
+  lookPointerType = pointerType;
   lookX = e.clientX;
   lookY = e.clientY;
   try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
@@ -5762,8 +5777,10 @@ canvas.addEventListener('pointermove', (e) => {
   lookX = e.clientX;
   lookY = e.clientY;
   const sensitivity = CONFIG.player?.mouseSensitivity ?? 0.5;
-  // Touch drag is 2.5x the mouse delta before the same documented look path.
-  lookEngine.turn(player, dx * 2.5, dy * 2.5, sensitivity);
+  // Touch drag is 2.5x the mouse delta; mobile hardware mouse uses the normal
+  // documented mouse path, both when pointer-locked and while dragging.
+  const scale = lookPointerType === 'touch' ? 2.5 : 1;
+  lookEngine.turn(player, dx * scale, dy * scale, sensitivity);
 });
 
 function releaseLook(e) {
@@ -6153,8 +6170,25 @@ function updateEnvironmentEffects() {
 }
 
 let translucentSortTimer = 1;
+let fpsFrames = 0, fpsWindowStart = performance.now(), fpsValue = 0;
+function updateFpsCounter() {
+  fpsFrames++;
+  const now = performance.now();
+  const elapsed = now - fpsWindowStart;
+  if (elapsed < 500) return;
+  fpsValue = Math.round(fpsFrames * 1000 / elapsed);
+  const el = document.getElementById('fpsCounter');
+  if (el) el.textContent = `${fpsValue} FPS`;
+  fpsFrames = 0;
+  fpsWindowStart = now;
+}
+document.addEventListener('visibilitychange', () => {
+  fpsFrames = 0;
+  fpsWindowStart = performance.now();
+});
 function animate() {
   requestAnimationFrame(animate);
+  updateFpsCounter();
   ensureViewport();
   const delta = Math.min(clock.getDelta(), 0.1);
   gameTime += delta * 20 * CONFIG.animation.shaderSpeed;
@@ -6866,6 +6900,7 @@ window.__cameraEngine = cameraEngine;
 window.__movementEngine = movementEngine;
 window.__player = player;
 window.__renderer = renderer;
+window.__fps = () => fpsValue;
 window.__playerInput = playerInput;
 window.__setDayElapsed = (seconds) => { dayElapsed = Number(seconds) || 0; };
 window.__getDayElapsed = () => dayElapsed;

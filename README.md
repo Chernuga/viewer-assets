@@ -156,6 +156,22 @@ overlay stays aligned under the command bar and in windowed mode.
 This split exists because weighted OIT is appropriate for small solid
 translucent cubes but not for a large animated connected fluid surface.
 
+### FPS counter and hardware input on touch devices
+
+The viewer shows a small FPS counter in the upper-left of the game viewport,
+updated from actual animation-frame timings every 500 ms.
+
+Touch devices keep the mobile control overlay, but hardware keyboard/mouse
+input is accepted too:
+
+- mouse drag on the canvas looks with normal mouse sensitivity (a fallback
+  when Pointer Lock is unavailable);
+- a mouse click tries the normal immersive/pointer-lock path;
+- clicking the game blurs any focused text field so W/A/S/D/Space/Shift reach
+  the gameplay key handler;
+- touch taps still only use the mobile drag-look path and do not request
+  pointer lock.
+
 ### Mobile rendering
 
 Touch devices keep the full native WebGL resolution (up to 3x device pixel
