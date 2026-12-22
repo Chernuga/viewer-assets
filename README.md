@@ -193,9 +193,13 @@ world-space AABB, so Three's normal frustum culling can reject offscreen
 chunks instead of only testing one whole-world material mesh.
 
 After the opaque scene is rendered, WebGL2 `ANY_SAMPLES_PASSED` occlusion
-queries draw each in-frustum chunk's AABB against the depth buffer. Fully
-occluded chunks are hidden on the next frame; results are asynchronous and
-conservative (an AABB that intersects an occluder stays visible). Transparent
+queries draw each in-frustum chunk's AABB against the depth buffer. The query
+hull must be the full closed cube; an open hull drops faces and makes chunks
+look wrongly occluded. Fully occluded chunks are hidden on the next frame;
+results are asynchronous and conservative (an AABB that intersects an occluder
+stays visible). A false result is ignored if the camera moved more than one
+block or rotated more than a few degrees while the query was in flight, so
+newly visible chunks do not pop in a frame late. Transparent
 Three materials do not write depth, so water/glass cannot falsely occlude
 terrain behind them. Opaque/cutout terrain writes depth normally. This affects
 the main Three path; the honey/slime OIT overlay still uses whole-batch bounds.

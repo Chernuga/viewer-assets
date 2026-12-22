@@ -67,7 +67,8 @@ engines:
 - mobile controls: synthetic sneak pointerdown/up gives sneak=true then false (hold, not toggle); jump pointerdown/up gives jump=true then false; 6px invisible hit expansion on buttons
 - mobile performance: at emulated devicePixelRatio 3 the renderer keeps pixelRatio=3 and a 2400x792 canvas for an 800x360 CSS viewport; no adaptive render-scale cap
 - mobile performance: stock Lambert block materials skip heightmap/reflection shaders and translucent sorting is throttled to 15 Hz; leaves keep all faces on mobile
-- chunk occlusion: a 32x32x32 stone block test produced 8 chunks, 5 hidden and 4 active occlusion queries at one camera angle; a water-over-stone test kept all chunks visible (hidden=0) so transparent water did not occlude the floor
+- chunk occlusion: a 32x32x32 stone block test produced 8 chunks, 3 hidden and 8 active occlusion queries with the closed query hull; a water-over-stone test kept all chunks visible (hidden=0) so transparent water did not occlude the floor
+- chunk occlusion: stale false results are rejected when the camera moved >1 block or rotated more than a few degrees during the query
 - FPS counter: visible in the game viewport; `window.__fps()` and the HUD both reported 60 at 60 Hz
 - mobile hardware input: with `?touch=1`, synthetic 50 px mouse drag changed yaw by -0.1309 rad at sensitivity 0.5, clicking/blurring released the command textarea, and keyboard W produced forward=true then false; mobile controls stay visible
 - OIT lighting: honey is shaded from the current sun/moon direction plus ambient light; at night it darkens instead of staying self-lit

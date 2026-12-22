@@ -6221,12 +6221,18 @@ const OCC_QUERY_FRAG = `#version 300 es
 precision highp float;
 void main() {}`;
 const OCC_UNIT_CUBE = [
-  0,0,0, 1,1,0, 0,1,0, 0,0,0, 1,0,0, 1,1,0,
-  1,0,1, 0,0,1, 0,1,1, 1,0,1, 0,1,1, 1,1,1,
-  0,0,1, 1,0,0, 0,0,0, 0,0,1, 0,1,0, 1,0,0,
-  1,1,1, 0,1,1, 1,0,1, 1,1,1, 1,0,1, 0,0,1,
-  0,1,1, 0,1,0, 1,1,1, 0,1,0, 1,1,0, 1,1,1,
-  1,0,1, 0,0,0, 0,0,1, 1,0,1, 1,0,0, 0,0,0,
+  // z=0
+  0,0,0, 1,0,0, 1,1,0,  0,0,0, 1,1,0, 0,1,0,
+  // z=1
+  0,0,1, 1,1,1, 1,0,1,  0,0,1, 0,1,1, 1,1,1,
+  // x=0
+  0,0,0, 0,1,0, 0,1,1,  0,0,0, 0,1,1, 0,0,1,
+  // x=1
+  1,0,0, 1,0,1, 1,1,1,  1,0,0, 1,1,1, 1,1,0,
+  // y=0
+  0,0,0, 1,0,1, 1,0,0,  0,0,0, 0,0,1, 1,0,1,
+  // y=1
+  0,1,0, 1,1,0, 1,1,1,  0,1,0, 1,1,1, 0,1,1,
 ];
 let occState = null;
 const occQueries = new Map();
@@ -6302,7 +6308,22 @@ function updateOcclusionCulling() {
       const visible = gl.getQueryParameter(rec.query, gl.QUERY_RESULT) !== 0;
       gl.deleteQuery(rec.query);
       rec.query = null;
-      rec.occluded = !visible;
+      if (visible) {
+        rec.occluded = false;
+      } else {
+        // Do not hide a chunk using a result from an old camera view; fast
+        // turns would otherwise make newly visible chunks pop in a frame late.
+        const dx = camera.position.x - (rec.viewX ?? camera.position.x);
+        const dy = camera.position.y - (rec.viewY ?? camera.position.y);
+        const dz = camera.position.z - (rec.viewZ ?? camera.position.z);
+        const dot = Math.abs(
+          camera.quaternion.x * (rec.qx ?? camera.quaternion.x) +
+          camera.quaternion.y * (rec.qy ?? camera.quaternion.y) +
+          camera.quaternion.z * (rec.qz ?? camera.quaternion.z) +
+          camera.quaternion.w * (rec.qw ?? camera.quaternion.w));
+        const stable = dx * dx + dy * dy + dz * dz < 1.0 && dot > 0.997;
+        rec.occluded = stable;
+      }
     }
   }
   for (const key of [...occQueries.keys()]) {
@@ -6315,7 +6336,7 @@ function updateOcclusionCulling() {
   st.hidden = 0;
   for (const [key, chunk] of worldChunks) {
     let rec = occQueries.get(key);
-    if (!rec) { rec = { query: null, occluded: false }; occQueries.set(key, rec); }
+    if (!rec) { rec = { query: null, occluded: false, viewX: 0, viewY: 0, viewZ: 0, qx: 0, qy: 0, qz: 0, qw: 1 }; occQueries.set(key, rec); }
     for (const mesh of chunk.meshes) mesh.visible = !rec.occluded;
     if (rec.occluded) st.hidden++;
   }
@@ -6351,6 +6372,8 @@ function updateOcclusionCulling() {
     gl.beginQuery(gl.ANY_SAMPLES_PASSED, rec.query);
     gl.drawArrays(gl.TRIANGLES, 0, 36);
     gl.endQuery(gl.ANY_SAMPLES_PASSED);
+    rec.viewX = camera.position.x; rec.viewY = camera.position.y; rec.viewZ = camera.position.z;
+    rec.qx = camera.quaternion.x; rec.qy = camera.quaternion.y; rec.qz = camera.quaternion.z; rec.qw = camera.quaternion.w;
     st.queries++;
   }
   gl.bindVertexArray(null);
