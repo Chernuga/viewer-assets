@@ -4174,9 +4174,9 @@ function updatePlayerAvatarAnimation(delta) {
   const time = player.animationTime;
   const stride = Math.sin(player.walkPhase) * 0.86 * walk;
   const idle = Math.sin(time * 1.6);
-  const breath = idle * 0.08 * (1 - Math.min(1, walk));
+  const breath = idle * 0.12 * (1 - Math.min(1, walk));
   const walkBob = Math.abs(Math.sin(player.walkPhase)) * 0.32 * walk;
-  const hoverBob = Math.sin(time * 2.0) * 0.06 * flight * (1 - walk);
+  const hoverBob = Math.sin(time * 2.0) * 0.08 * flight * (1 - walk);
   const horizontalTilt = Math.PI * 0.5 * horizontal;
   const torsoLean = crouch * 0.42 +
     flight * Math.min(0.18, speed * 1.1);
@@ -4192,15 +4192,15 @@ function updatePlayerAvatarAnimation(delta) {
 
   let armLx = stride;
   let armRx = -stride;
-  let armLz = -0.04 * air - 0.10 * glide;
-  let armRz = 0.04 * air + 0.10 * glide;
+  let armLz = -0.16 * air - 0.10 * glide;
+  let armRz = 0.16 * air + 0.10 * glide;
   let legLx = -stride;
   let legRx = stride;
-  let legLz = 0.03 * glide;
-  let legRz = -0.03 * glide;
+  let legLz = -0.07 * air + 0.03 * glide;
+  let legRz = 0.07 * air - 0.03 * glide;
 
   // Small idle arm sway, breathing is applied to the torso above.
-  const idleArm = idle * 0.018 * (1 - Math.min(1, walk));
+  const idleArm = idle * 0.025 * (1 - Math.min(1, walk));
   armLx += idleArm;
   armRx -= idleArm;
 
