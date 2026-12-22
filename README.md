@@ -98,10 +98,13 @@ Press `G` or use **Settings → Elytra: On/Off**.
 - The camera has no elytra-specific branch in 16-GLIDING. It uses the normal
   third-person distance/clip and smooths the eye height toward 0.4 at 0.5 per
   tick; there is no gliding FOV or camera roll.
-- The avatar uses the horizontal fall-flying pose and the HUD reports
-  `Gliding` (or `Swimming` when both flags are active).
-- Durability, wall-impact damage, firework boosts, server movement checks and
-  the elytra wing model are not implemented in this single-player viewer.
+- The avatar uses 26.3 `AvatarRenderer` fall-flying rotation (including the
+  quadratic fall-flying scale and flying yaw correction), the source
+  `ElytraAnimationState` values, and the `ElytraModel` / `WingsLayer` wings
+  when the glider is equipped. The HUD reports `Gliding` (or `Swimming` when
+  both flags are active).
+- Durability, wall-impact damage, firework boosts and server movement checks
+  are not implemented in this single-player viewer.
 
 ### Mouse spike handling
 
@@ -223,26 +226,34 @@ The third-person player avatar now uses the correct 64x64 wide-skin layout:
   right-side regions.
 - The 32-pixel model is rendered at 0.9375 scale, matching the 1.8-block
   player pose.
-- Arms and legs rotate around shoulder/hip pivots instead of their centers.
-- The torso, arms and head share a hip pivot, so the upper body can lean
-  without separating from the legs. Legs remain on their own hip pivots.
-- Animation poses blend with exponential damping instead of snapping.
-- Idle has slow breathing, slight arm sway and a small creative-flight hover
-  bob. Walking/running drives alternating arm and leg swing with a body bob;
-  the swing amount follows horizontal ground speed and fades out in the air.
-- Crouching lowers the upper body, leans it forward and keeps the head
-  upright. Creative flight leans slightly into horizontal movement and pulls
-  the arms back.
-- Airborne falling spreads the arms slightly. Swimming uses the horizontal
-  pose, reaches forward with the arms and adds an alternating flutter kick.
-  Fall-flying/elytra uses the horizontal pose, trailing arms and legs with a
-  small flutter and a forward-looking head.
-- The head pitches with the view and counter-rotates against torso/root lean.
-  The documented horizontal swimming/fall-flying poses still use the same
-  normal hitbox and eye-height rules; animation does not change movement.
+- Model part origins match 26.3 `HumanoidModel`: body/head at y=24, arms at
+  (±5, 22), legs at (±1.9, 12), with the vertex box centres kept in the
+  corrected skin positions.
+- Player animation is now a direct port of the decompiled Minecraft 26.3
+  renderer code rather than an original procedural approximation:
+  - `HumanoidModel.setupAnim` / `setupSwimAnimation`: walk phase formulas
+    (`0.6662`, `1.4`), empty-hand arm pose, crouch transforms (`0.5 rad` body,
+    `+0.4 rad` arms, source part offsets), `AnimationUtils.bobModelPart` idle
+    sway, and the full 0–14 / 14–22 / 22–26 swim arm cycle with the quadratic
+    arm update and `0.3 * cos` leg kick.
+  - `LivingEntity.calculateEntityAnimation` / `WalkAnimationState`: per-tick
+    walk-speed interpolation (`0.4`), position accumulation and partial-tick
+    interpolation; both arms and legs use the source phase/speed formulas.
+  - `AvatarRenderer.setupRotations` and `extractFlightData`: crouching render
+    offset, `swimAmount` ±0.09/tick blending and `-90 - xRot` water swimming
+    tilt, fall-flying scale `clamp(t²/100, 0, 1)`, fall-flying X rotation and
+    movement-vs-look flying yaw correction.
+  - `ElytraAnimationState` / `ElytraModel` / `WingsLayer`: wing tick targets
+    and 0.3 damping for idle, crouching and gliding, plus the source 12x22x4
+    wing cubes, 64x32 texture and wing rotation symmetry.
+- Not ported because the viewer has no corresponding items/states: attack
+  swings, held-item arm poses, passenger/riding, sleeping, auto-spin,
+  first-person hands, and damage/death overlays. Creative flight has no
+  special lean or hover animation in the source, so the earlier custom
+  flight lean was removed.
 
-These are viewer-side procedural poses rather than a claim of bit-exact Java
-`HumanoidModel` animation values. The elytra wing mesh is still not modeled.
+The earlier viewer-side procedural animation implementation is preserved on
+the `custom-player-animations` branch.
 
 The inventory preview uses the same corrected face mapping and left-limb
 regions.

@@ -3367,14 +3367,20 @@ const player = {
   flyToggleTimer: 0,
   sprintToggleTimer: 0,
   fov: 70,
-  walkPhase: 0,
-  animationTime: 0,
-  walkAmount: 0,
-  crouchAmount: 0,
+  tickCount: 0,
+  velPrev: new THREE.Vector3(),
+  walkAnimSpeed: 0,
+  walkAnimSpeedOld: 0,
+  walkAnimPos: 0,
+  walkAnimScale: 1,
   swimAmount: 0,
-  glideAmount: 0,
-  airAmount: 0,
-  flightAmount: 0,
+  swimAmountO: 0,
+  elytraRotX: 0,
+  elytraRotY: 0,
+  elytraRotZ: 0,
+  elytraRotXOld: 0,
+  elytraRotYOld: 0,
+  elytraRotZOld: 0,
 };
 
 const lookEngine = new LookEngine();
@@ -3794,6 +3800,8 @@ function physicsTick() {
   if (player.sprintToggleTimer > 0) player.sprintToggleTimer--;
 
   player.prevPos.copy(player.pos);
+  player.velPrev.copy(player.vel);
+  player.tickCount++;
 
   const rawFwd = (playerInput.forward ? 1 : 0) - (playerInput.back ? 1 : 0);
   const rawStrafe = (playerInput.right ? 1 : 0) - (playerInput.left ? 1 : 0);
@@ -3927,6 +3935,7 @@ function physicsTick() {
         player.eyeHeight = EYE_HEIGHT_SWIM;
         player.fallFlyTicks++;
       }
+      updatePlayerAnimationState();
       cameraEngine.tick(player, {
         flying: false,
         sprinting: player.sprinting,
@@ -4127,6 +4136,9 @@ function physicsTick() {
   // the sprint state (and FOV) until forward is released or sneak is held.
   if (player.fallFlying) player.fallFlyTicks++;
   else player.fallFlyTicks = 0;
+
+  updatePlayerAnimationState();
+
   cameraEngine.tick(player, {
     flying: player.flying,
     sprinting: player.sprinting,
@@ -4135,121 +4147,251 @@ function physicsTick() {
   });
 }
 
-function dampPlayerAnimation(current, target, rate, delta) {
-  return current + (target - current) * (1 - Math.exp(-rate * delta));
+
+function updatePlayerAnimationState() {
+  // LivingEntity.calculateEntityAnimation / updateWalkAnimation. Players use
+  // the default omnidirectionalAirMover=false, so only horizontal travel
+  // advances the walk animation state.
+  const walkDelta = Math.hypot(player.pos.x - player.prevPos.x, player.pos.z - player.prevPos.z);
+  const targetWalkSpeed = Math.min(walkDelta * 4, 1);
+  player.walkAnimSpeedOld = player.walkAnimSpeed;
+  player.walkAnimSpeed += (targetWalkSpeed - player.walkAnimSpeed) * 0.4;
+  player.walkAnimPos += player.walkAnimSpeed;
+  player.walkAnimScale = 1;
+
+  // LivingEntity.updateSwimAmount.
+  player.swimAmountO = player.swimAmount;
+  if (player.swimming) player.swimAmount = Math.min(1, player.swimAmount + 0.09);
+  else player.swimAmount = Math.max(0, player.swimAmount - 0.09);
+
+  // ElytraAnimationState.tick.
+  player.elytraRotXOld = player.elytraRotX;
+  player.elytraRotYOld = player.elytraRotY;
+  player.elytraRotZOld = player.elytraRotZ;
+  let targetElytraX, targetElytraY, targetElytraZ;
+  if (player.fallFlying) {
+    let ratio = 1;
+    const v = player.vel;
+    if (v.y < 0) {
+      const length = v.length();
+      if (length > 0) ratio = 1 - Math.pow(-v.y / length, 1.5);
+    }
+    targetElytraX = Math.PI / 12 + (Math.PI / 9 - Math.PI / 12) * ratio;
+    targetElytraZ = -Math.PI / 12 + (-Math.PI / 2 + Math.PI / 12) * ratio;
+    targetElytraY = 0;
+  } else if (player.sneaking && !player.flying && !player.swimming && !player.fallFlying) {
+    targetElytraX = Math.PI * 2 / 9;
+    targetElytraY = 0.08726646;
+    targetElytraZ = -Math.PI / 4;
+  } else {
+    targetElytraX = Math.PI / 12;
+    targetElytraY = 0;
+    targetElytraZ = -Math.PI / 12;
+  }
+  player.elytraRotX += (targetElytraX - player.elytraRotX) * 0.3;
+  player.elytraRotY += (targetElytraY - player.elytraRotY) * 0.3;
+  player.elytraRotZ += (targetElytraZ - player.elytraRotZ) * 0.3;
 }
 
-function updatePlayerAvatarAnimation(delta) {
+const _avatarYawQuat = new THREE.Quaternion();
+const _avatarPitchQuat = new THREE.Quaternion();
+const _avatarFlyQuat = new THREE.Quaternion();
+const _AVATAR_X_AXIS = new THREE.Vector3(1, 0, 0);
+const _AVATAR_Y_AXIS = new THREE.Vector3(0, 1, 0);
+
+// Mth.rotLerpRad: interpolate along the shortest wrapped angular path.
+function lerpAngleRad(alpha, from, to) {
+  let delta = to - from;
+  while (delta < -Math.PI) delta += Math.PI * 2;
+  while (delta >= Math.PI) delta -= Math.PI * 2;
+  return from + alpha * delta;
+}
+
+// HumanoidModel.quadraticArmUpdate (26.3).
+function quadraticArmUpdate(x) {
+  return -65 * x + x * x;
+}
+
+// Port of Minecraft 26.3 HumanoidModel.setupAnim / setupSwimAnimation and
+// AvatarRenderer.setupRotations. Coordinates are mapped from the decompiled
+// model's y-down space into this viewer's y-up 0..32 model space.
+function updatePlayerAvatarAnimation(alpha) {
   if (!playerAvatar) return;
   const parts = playerAvatar.userData;
-  if (!parts.torso) return;
+  if (!parts.head || !parts.body || !parts.armL || !parts.armR || !parts.legL || !parts.legR) return;
 
-  const speed = Math.hypot(player.vel.x, player.vel.z);
-  const walking = player.onGround && !player.flying && !player.swimming && !player.fallFlying;
-  const crouching = player.sneaking && !player.flying && !player.swimming && !player.fallFlying;
-  const airborne = !player.onGround && !player.flying && !player.swimming && !player.fallFlying;
+  // Model.resetPose()
+  parts.head.position.set(0, 24, 0);
+  parts.head.rotation.set(0, 0, 0);
+  parts.body.position.set(0, 24, 0);
+  parts.body.rotation.set(0, 0, 0);
+  parts.armL.position.set(-5, 22, 0);
+  parts.armL.rotation.set(0, 0, 0);
+  parts.armR.position.set(5, 22, 0);
+  parts.armR.rotation.set(0, 0, 0);
+  parts.legL.position.set(-1.9, 12, 0);
+  parts.legL.rotation.set(0, 0, 0);
+  parts.legR.position.set(1.9, 12, 0);
+  parts.legR.rotation.set(0, 0, 0);
 
-  // Blend between movement poses instead of snapping when the player enters
-  // water, takes off, lands, or changes speed.
-  player.animationTime += delta;
-  player.walkAmount = dampPlayerAnimation(player.walkAmount,
-    walking ? Math.min(1.25, speed / WALK_ACCEL) : 0, 10, delta);
-  player.crouchAmount = dampPlayerAnimation(player.crouchAmount, crouching ? 1 : 0, 12, delta);
-  player.swimAmount = dampPlayerAnimation(player.swimAmount, player.swimming ? 1 : 0, 9, delta);
-  player.glideAmount = dampPlayerAnimation(player.glideAmount, player.fallFlying ? 1 : 0, 9, delta);
-  player.flightAmount = dampPlayerAnimation(player.flightAmount, player.flying ? 1 : 0, 6, delta);
-  player.airAmount = dampPlayerAnimation(player.airAmount, airborne ? 1 : 0, 8, delta);
+  const ageInTicks = player.tickCount + alpha;
+  // WalkAnimationState.position(partial) / speed(partial).
+  const animationPos = (player.walkAnimPos - player.walkAnimSpeed * (1 - alpha)) * player.walkAnimScale;
+  const animationSpeed = Math.min(
+    player.walkAnimSpeedOld + alpha * (player.walkAnimSpeed - player.walkAnimSpeedOld), 1);
+  const swimAmount = player.swimAmountO + alpha * (player.swimAmount - player.swimAmountO);
+  const isFallFlying = player.fallFlying;
+  const isVisuallySwimming = player.swimming;
 
-  if (walking && speed > 0.002) {
-    player.walkPhase = (player.walkPhase + speed * delta * 60) % (Math.PI * 2);
+  // HumanoidMobRenderer.extractHumanoidRenderState: fast gliding folds the
+  // ordinary walk swing away with speedValue.
+  let speedValue = 1;
+  if (isFallFlying) {
+    const q = player.vel.lengthSq() / 0.2;
+    speedValue = Math.max(1, q * q * q);
   }
 
-  const walk = player.walkAmount;
-  const crouch = player.crouchAmount;
-  const swim = player.swimAmount;
-  const glide = player.glideAmount;
-  const air = player.airAmount;
-  const flight = player.flightAmount;
-  const horizontal = Math.max(swim, glide);
-  const time = player.animationTime;
-  const stride = Math.sin(player.walkPhase) * 0.86 * walk;
-  const idle = Math.sin(time * 1.6);
-  const breath = idle * 0.12 * (1 - Math.min(1, walk));
-  const walkBob = Math.abs(Math.sin(player.walkPhase)) * 0.32 * walk;
-  const hoverBob = Math.sin(time * 2.0) * 0.08 * flight * (1 - walk);
-  const horizontalTilt = Math.PI * 0.5 * horizontal;
-  const torsoLean = crouch * 0.42 +
-    flight * Math.min(0.18, speed * 1.1);
-
-  parts.torso.position.y = 12 - crouch * 4.8 + breath + walkBob + hoverBob;
-  parts.torso.rotation.x = torsoLean;
-  parts.torso.rotation.z = Math.sin(player.walkPhase) * 0.025 * walk;
-
-  playerAvatar.rotation.x = horizontalTilt;
-  playerAvatar.position.copy(_camPos);
-  playerAvatar.position.y += horizontal * 0.3 + Math.sin(time * 3.2) * 0.02 * swim;
-  playerAvatar.rotation.y = player.yaw + Math.PI;
-
-  let armLx = stride;
-  let armRx = -stride;
-  let armLz = -0.16 * air - 0.10 * glide;
-  let armRz = 0.16 * air + 0.10 * glide;
-  let legLx = -stride;
-  let legRx = stride;
-  let legLz = -0.07 * air + 0.03 * glide;
-  let legRz = 0.07 * air - 0.03 * glide;
-
-  // Small idle arm sway, breathing is applied to the torso above.
-  const idleArm = idle * 0.025 * (1 - Math.min(1, walk));
-  armLx += idleArm;
-  armRx -= idleArm;
-
-  // Swimming uses a flutter kick and reaches forward with both arms. In the
-  // horizontal pose local +Y points along the swim direction.
-  if (swim > 0.001) {
-    const swimArm = Math.PI * 0.72 + Math.sin(time * 4.5) * 0.12;
-    const kick = Math.sin(time * 7.5) * 0.20;
-    armLx = armLx * (1 - swim) + swimArm * swim;
-    armRx = armRx * (1 - swim) + swimArm * swim;
-    legLx = legLx * (1 - swim) + (-0.08 + kick) * swim;
-    legRx = legRx * (1 - swim) + (0.08 - kick) * swim;
-    armLz *= 1 - swim;
-    armRz *= 1 - swim;
-    legLz *= 1 - swim;
-    legRz *= 1 - swim;
-  }
-
-  // Elytra arms and legs trail naturally in the horizontal pose; add only a
-  // small amount of flutter so the glide reads as movement rather than a
-  // statue.
-  if (glide > 0.001) {
-    const flutter = Math.sin(time * 3.0) * 0.06 * glide;
-    armLx += flutter;
-    armRx += flutter;
-    legLx -= flutter * 0.5;
-    legRx -= flutter * 0.5;
-  }
-
-  // Creative flight leans forward when moving and pulls the arms back a little.
-  const flightBack = flight * Math.min(1, speed / WALK_ACCEL) * 0.16;
-  armLx += flightBack;
-  armRx += flightBack;
-
-  parts.armL.rotation.x = armLx;
-  parts.armR.rotation.x = armRx;
-  parts.armL.rotation.z = armLz;
-  parts.armR.rotation.z = armRz;
-  parts.legL.rotation.x = legLx;
-  parts.legR.rotation.x = legRx;
-  parts.legL.rotation.z = legLz;
-  parts.legR.rotation.z = legRz;
-
-  // Cancel the horizontal root tilt at the neck so a swimming/gliding player
-  // looks ahead instead of at the floor. Crouch/ flight torso lean is kept
-  // balanced the same way.
-  parts.head.rotation.x = -player.pitch - torsoLean - horizontalTilt +
-    Math.sin(player.walkPhase * 2) * 0.018 * walk;
+  // HumanoidModel.setupAnim
+  parts.head.rotation.x = -player.pitch; // state.xRot: our positive pitch is up
   parts.head.rotation.y = 0;
+  if (isFallFlying) parts.head.rotation.x = -0.7853982;
+
+  const phase = animationPos * 0.6662;
+  parts.armR.rotation.x = Math.cos(phase + Math.PI) * 2 * animationSpeed * 0.5 / speedValue;
+  parts.armL.rotation.x = Math.cos(phase) * 2 * animationSpeed * 0.5 / speedValue;
+  parts.legR.rotation.x = Math.cos(phase) * 1.4 * animationSpeed / speedValue;
+  parts.legL.rotation.x = Math.cos(phase + Math.PI) * 1.4 * animationSpeed / speedValue;
+  parts.legR.rotation.y = 0.005;
+  parts.legL.rotation.y = -0.005;
+  parts.legR.rotation.z = 0.005;
+  parts.legL.rotation.z = -0.005;
+
+  // poseRightArm / poseLeftArm: empty hands; only yRot = 0 is applied.
+  const crouching = player.sneaking && !player.flying && !player.swimming && !player.fallFlying;
+  if (crouching) {
+    parts.body.rotation.x = 0.5;
+    parts.armR.rotation.x += 0.4;
+    parts.armL.rotation.x += 0.4;
+    // Official +y is down and +z is backwards; this viewer is y-up, +z-front.
+    parts.legR.position.z -= 4.0;
+    parts.legL.position.z -= 4.0;
+    parts.legR.position.y -= 0.2;
+    parts.legL.position.y -= 0.2;
+    parts.head.position.y -= 4.2;
+    parts.body.position.y -= 3.2;
+    parts.armL.position.y -= 3.2;
+    parts.armR.position.y -= 3.2;
+  }
+
+  // AnimationUtils.bobModelPart
+  const bobZ = Math.cos(ageInTicks * 0.09) * 0.05 + 0.05;
+  const bobX = Math.sin(ageInTicks * 0.067) * 0.05;
+  parts.armR.rotation.z += bobZ;
+  parts.armR.rotation.x += bobX;
+  parts.armL.rotation.z -= bobZ;
+  parts.armL.rotation.x -= bobX;
+
+  if (swimAmount > 0) {
+    if (!isFallFlying) {
+      parts.head.rotation.x = lerpAngleRad(swimAmount, parts.head.rotation.x, -0.7853982);
+    }
+    const swimPos = animationPos % 26.0;
+    // No held items or active swings in this viewer: both arms get the full
+    // swim blend. Mapping: armL = vanilla leftArm, armR = vanilla rightArm.
+    if (swimPos < 14) {
+      const q = quadraticArmUpdate(swimPos) / quadraticArmUpdate(14);
+      parts.armL.rotation.x = lerpAngleRad(swimAmount, parts.armL.rotation.x, 0);
+      parts.armR.rotation.x = parts.armR.rotation.x + (0 - parts.armR.rotation.x) * swimAmount;
+      parts.armL.rotation.y = lerpAngleRad(swimAmount, parts.armL.rotation.y, Math.PI);
+      parts.armR.rotation.y = parts.armR.rotation.y + (Math.PI - parts.armR.rotation.y) * swimAmount;
+      parts.armL.rotation.z = lerpAngleRad(swimAmount, parts.armL.rotation.z, Math.PI + 1.8707964 * q);
+      parts.armR.rotation.z = parts.armR.rotation.z + (Math.PI - 1.8707964 * q - parts.armR.rotation.z) * swimAmount;
+    } else if (swimPos < 22) {
+      const q = (swimPos - 14) / 8;
+      parts.armL.rotation.x = lerpAngleRad(swimAmount, parts.armL.rotation.x, 1.5707964 * q);
+      parts.armR.rotation.x = parts.armR.rotation.x + (1.5707964 * q - parts.armR.rotation.x) * swimAmount;
+      parts.armL.rotation.y = lerpAngleRad(swimAmount, parts.armL.rotation.y, Math.PI);
+      parts.armR.rotation.y = parts.armR.rotation.y + (Math.PI - parts.armR.rotation.y) * swimAmount;
+      parts.armL.rotation.z = lerpAngleRad(swimAmount, parts.armL.rotation.z, 5.012389 - 1.8707964 * q);
+      parts.armR.rotation.z = parts.armR.rotation.z + (1.2707963 + 1.8707964 * q - parts.armR.rotation.z) * swimAmount;
+    } else {
+      const q = (swimPos - 22) / 4;
+      parts.armL.rotation.x = lerpAngleRad(swimAmount, parts.armL.rotation.x, 1.5707964 - 1.5707964 * q);
+      parts.armR.rotation.x = parts.armR.rotation.x + (1.5707964 - 1.5707964 * q - parts.armR.rotation.x) * swimAmount;
+      parts.armL.rotation.y = lerpAngleRad(swimAmount, parts.armL.rotation.y, Math.PI);
+      parts.armR.rotation.y = parts.armR.rotation.y + (Math.PI - parts.armR.rotation.y) * swimAmount;
+      parts.armL.rotation.z = lerpAngleRad(swimAmount, parts.armL.rotation.z, Math.PI);
+      parts.armR.rotation.z = parts.armR.rotation.z + (Math.PI - parts.armR.rotation.z) * swimAmount;
+    }
+    parts.legL.rotation.x = parts.legL.rotation.x +
+      (0.3 * Math.cos(animationPos * 0.33333334 + Math.PI) - parts.legL.rotation.x) * swimAmount;
+    parts.legR.rotation.x = parts.legR.rotation.x +
+      (0.3 * Math.cos(animationPos * 0.33333334) - parts.legR.rotation.x) * swimAmount;
+  }
+
+  // ElytraAnimationState / ElytraModel.setupAnim.
+  if (parts.wings) {
+    const wings = parts.wings;
+    wings.root.visible = !!player.elytra;
+    if (wings.root.visible) {
+      const ex = player.elytraRotXOld + (player.elytraRotX - player.elytraRotXOld) * alpha;
+      const ey = player.elytraRotYOld + (player.elytraRotY - player.elytraRotYOld) * alpha;
+      const ez = player.elytraRotZOld + (player.elytraRotZ - player.elytraRotZOld) * alpha;
+      const wingY = 24 - (crouching ? 3 : 0);
+      wings.leftWing.position.y = wingY;
+      wings.rightWing.position.y = wingY;
+      wings.leftWing.rotation.set(ex, ey, ez);
+      wings.rightWing.rotation.set(ex, -ey, -ez);
+    }
+  }
+
+  // AvatarRenderer.setupRotations. Official X rotations are negated to map
+  // into this model's y-up coordinate system; Y keeps the viewer yaw.
+  let rootX = 0;
+  let fallingScale = 0;
+  let flyingYRot = 0;
+  if (isFallFlying) {
+    fallingScale = Math.min(1, Math.max(0, (player.fallFlyTicks + alpha) * (player.fallFlyTicks + alpha) / 100));
+    rootX = fallingScale * (Math.PI * 0.5 - player.pitch);
+    // AvatarRenderer.extractFlightData: yaw correction from movement vs look.
+    const prev = player.velPrev, cur = player.vel;
+    const moveX = prev.x + (cur.x - prev.x) * alpha;
+    const moveZ = prev.z + (cur.z - prev.z) * alpha;
+    const moveSq = moveX * moveX + moveZ * moveZ;
+    const lookLen = Math.cos(player.pitch);
+    const lookSq = lookLen * lookLen;
+    if (moveSq > 1e-5 && lookSq > 1e-5) {
+      const lx = -Math.sin(player.yaw);
+      const lz = -Math.cos(player.yaw);
+      const moveLen = Math.sqrt(moveSq);
+      const dot = (moveX * lx + moveZ * lz) / (moveLen * lookLen);
+      const sign = moveX * (lz * lookLen) - moveZ * (lx * lookLen);
+      flyingYRot = Math.sign(sign) * Math.acos(Math.min(1, Math.abs(dot)));
+      if (!Number.isFinite(flyingYRot)) flyingYRot = 0;
+    }
+  } else if (swimAmount > 0) {
+    // targetXRot = isInWater ? -90 - xRot : -90 degrees, negated here.
+    const target = player.inWater ? Math.PI * 0.5 - player.pitch : Math.PI * 0.5;
+    rootX = swimAmount * target;
+  }
+
+  const lift = 0.3 * Math.max(swimAmount, fallingScale);
+  playerAvatar.position.copy(_camPos);
+  playerAvatar.position.y += lift;
+  if (crouching) playerAvatar.position.y -= 0.125; // AvatarRenderer.getRenderOffset
+  _avatarYawQuat.setFromAxisAngle(_AVATAR_Y_AXIS, player.yaw + Math.PI);
+  _avatarPitchQuat.setFromAxisAngle(_AVATAR_X_AXIS, rootX);
+  playerAvatar.quaternion.copy(_avatarYawQuat).multiply(_avatarPitchQuat);
+  if (flyingYRot) {
+    _avatarFlyQuat.setFromAxisAngle(_AVATAR_Y_AXIS, flyingYRot);
+    playerAvatar.quaternion.multiply(_avatarFlyQuat);
+  }
+
+  window.__playerAnimationState = {
+    ageInTicks, animationPos, animationSpeed, swimAmount, speedValue,
+    fallingScale, rootX, flyingYRot, crouching,
+    isVisuallySwimming, isFallFlying,
+  };
 }
 
 function updatePlayer(delta) {
@@ -4262,7 +4404,7 @@ function updatePlayer(delta) {
   _camPos.lerpVectors(player.prevPos, player.pos, alpha);
 
   if (playerAvatar) {
-    updatePlayerAvatarAnimation(delta);
+    updatePlayerAvatarAnimation(alpha);
     playerAvatar.visible = thirdPersonView !== 0 && cameraMode === 'creative';
   }
 
@@ -4664,15 +4806,16 @@ async function loadPlayerAvatar() {
   if (playerAvatar || playerAvatarLoading) return;
   playerAvatarLoading = true;
   const skin = getTexture('entity/player/wide/steve');
-  await new Promise(resolve => {
-    if (skin.image?.complete) return resolve();
+  const elytraTexture = getTexture('entity/equipment/wings/elytra');
+  await Promise.all([skin, elytraTexture].map(texture => new Promise(resolve => {
+    if (texture.image?.complete) return resolve();
     const start = performance.now();
     const timer = setInterval(() => {
-      if (skin.image?.complete || performance.now() - start > 3000) {
+      if (texture.image?.complete || performance.now() - start > 3000) {
         clearInterval(timer); resolve();
       }
     }, 40);
-  });
+  })));
 
   const group = new THREE.Group();
   // PlayerRenderer renders the 32-pixel model at 0.9375 scale.
@@ -4730,19 +4873,71 @@ async function loadPlayerAvatar() {
     [0, 20, 4, 12], [8, 20, 4, 12], [4, 16, 4, 4], [8, 16, 4, 4], [4, 20, 4, 12], [12, 20, 4, 12],
   ], 12);
 
-  // Keep the torso, arms and head together on a hip pivot so crouching,
-  // Creative flight and idle breathing can lean the upper body without
-  // detaching the limbs. Legs remain on their own hip pivots.
-  const torso = new THREE.Group();
-  torso.position.set(0, 12, 0);
-  body.position.set(0, 6, 0);
-  head.position.set(0, 12, 0);
-  armL.position.set(-6, 12, 0);
-  armR.position.set(6, 12, 0);
-  torso.add(body, head, armL, armR);
-  group.add(torso);
+  // Match the vanilla HumanoidModel part origins after mapping from its
+  // y-down model space to this viewer's y-up 0..32 space:
+  //   head/body pivot y=24, arms (-5,22),(5,22), legs (-1.9,12),(1.9,12).
+  // The box centres remain where the corrected skin layout placed them.
+  const bodyPivot = new THREE.Group();
+  bodyPivot.position.set(0, 24, 0);
+  body.position.set(0, -6, 0);
+  bodyPivot.add(body);
+  group.add(bodyPivot);
+  armL.position.set(-5, 22, 0);
+  armL.children[0].position.set(-1, -4, 0);
+  armR.position.set(5, 22, 0);
+  armR.children[0].position.set(1, -4, 0);
+  legL.position.set(-1.9, 12, 0);
+  legL.children[0].position.set(-0.1, -6, 0);
+  legR.position.set(1.9, 12, 0);
+  legR.children[0].position.set(0.1, -6, 0);
 
-  group.userData = { head, body, armL, armR, legL, legR, torso };
+  // ElytraModel + WingsLayer (26.3). The vanilla 10x20x2 wing cube grows by
+  // 1 pixel in every direction, giving the 12x22x4 geometry here. Model UVs
+  // use the standard 64x32 atlas layout at u=22, v=0.
+  const addWing = mirrored => {
+    const geom = new THREE.BoxGeometry(12, 22, 4);
+    const uv = geom.attributes.uv;
+    const texH = 32, u = 22, v = 0, w = 12, h = 22, d = 4;
+    const rects = [
+      [u, v + d, d, h], [u + d + w, v + d, d, h],
+      [u + d, v, w, d], [u + d + w, v, w, d],
+      [u + d, v + d, w, h], [u + d + w + d, v + d, w, h],
+    ];
+    for (let f = 0; f < 6; f++) {
+      const [rx, ry, rw, rh] = rects[f];
+      let u0 = rx / 64, u1 = (rx + rw) / 64;
+      if (mirrored) { const t = u0; u0 = u1; u1 = t; }
+      const vTop = 1 - ry / texH, vBottom = 1 - (ry + rh) / texH;
+      uv.setXY(f * 4, u0, vTop);
+      uv.setXY(f * 4 + 1, u1, vTop);
+      uv.setXY(f * 4 + 2, u0, vBottom);
+      uv.setXY(f * 4 + 3, u1, vBottom);
+    }
+    const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial({
+      map: elytraTexture, transparent: true, alphaTest: 0.1, side: THREE.DoubleSide,
+    }));
+    mesh.frustumCulled = false;
+    return mesh;
+  };
+  const wingRoot = new THREE.Group();
+  // WingsLayer renders 0.125 blocks toward the player's back.
+  wingRoot.position.set(0, 0, -0.125 * 16 / 0.9375);
+  const leftWing = new THREE.Group();
+  leftWing.position.set(-5, 24, 0);
+  const leftWingMesh = addWing(false);
+  leftWingMesh.position.set(5, -10, -1);
+  leftWing.add(leftWingMesh);
+  wingRoot.add(leftWing);
+  const rightWing = new THREE.Group();
+  rightWing.position.set(5, 24, 0);
+  const rightWingMesh = addWing(true);
+  rightWingMesh.position.set(-5, -10, -1);
+  rightWing.add(rightWingMesh);
+  wingRoot.add(rightWing);
+  group.add(wingRoot);
+
+  group.userData = { head, body: bodyPivot, armL, armR, legL, legR,
+    wings: { root: wingRoot, leftWing, rightWing } };
   group.visible = false;
   scene.add(group);
   playerAvatar = group;
