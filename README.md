@@ -281,8 +281,8 @@ The creative controller now uses the movement/camera engines under
 `viewer/movement/`, built from the updated 26.3 movement documentation:
 
 - `camera.js` — `Camera`-style eye-height/FOV smoothing, 4.0 block third-person
-  boom, 8-ray `getMaxZoom` visual clip, front/back view, and fluid FOV sampled
-  at the camera position rather than the player's body center.
+  boom, 8-ray `getMaxZoom` visual clip, front/back view, and the exact
+  `getFluidInCamera` near-plane water/lava checks for fluid FOV.
 - `timer.js` — exact `Timer.advanceGameTime` residual plus a 20 TPS / 10-tick
   catch-up movement clock.
 - `input.js` — documented mouse sensitivity (`f = sensitivity*0.6+0.2`,
@@ -470,12 +470,20 @@ is 0.42 (1.2522 blocks high) with the 0.2 sprint-jump boost, flight has a 0.15
 vertical impulse with 0.6 drag, and the player auto-steps up 0.6 blocks. The
 hitbox is 0.6x1.8 (1.5 when sneaking) with a 1.62 eye height (1.27 sneaking).
 The crouch eye-height transition is smoothed at render rate instead of ticking
-in 20 Hz steps. Sneaking backs away from ledges, and the FOV widens while flying
-and sprinting. The FOV modifiers follow `AbstractClientPlayer.getFieldOfViewModifier`:
-flying is 1.1, sprinting is 1.15 (from the +30% movement-speed attribute), and
-creative flight can sprint too, giving 1.265 combined before the 0.5/tick
-smoothing. A safety floor stops the player at 100 blocks below the lowest
-placed block, so walking off the build cannot drop into an endless fall.
+in 20 Hz steps. Sneaking backs away from ledges. FOV follows the 26.3 rendering
+formula: the base option is truncated to an integer degree value, multiplied by
+`lerp(partialTicks, oldFovModifier, fovModifier)`, then by the fluid factor
+`lerp(fovEffectScale, 1, 0.85714287)` when the camera is in water or lava.
+`AbstractClientPlayer.getFieldOfViewModifier` starts at 1, multiplies by 1.1
+while flying, then multiplies by `(movementSpeed / walkingSpeed + 1) / 2`
+using the movement-speed attribute (1.3 with sprinting's +30% modifier → 1.15),
+and finally applies `lerp(fovEffectScale, 1, modifier)`. Creative flight can
+sprint too, giving 1.265 combined at default effect scale. The modifier is
+smoothed per tick by 0.5 and interpolated per frame. `getFluidInCamera` checks
+water in the camera block up to its surface, then lava/powder-snow at the
+near-plane center and four corners using the base FOV and aspect ratio.
+A safety floor stops the player at 100 blocks below the lowest placed block,
+so walking off the build cannot drop into an endless fall.
 
 `viewer/block_properties.json` is generated from the 26.3 block registry and
 drives per-block friction, speed factor, jump factor and liquid/climbable/web

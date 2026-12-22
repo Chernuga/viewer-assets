@@ -23,6 +23,8 @@ export class CameraEngine {
     this.camera = camera;
     this.isVisualBlockWorld = options.isVisualBlockWorld || (() => false);
     this.baseFov = options.baseFov ?? 70;
+    this.walkingSpeed = options.walkingSpeed ?? 0.1;
+    this.sprintMultiplier = options.sprintMultiplier ?? 1.3;
     this.distance = options.distance ?? CAMERA_DISTANCE;
     this.thirdPerson = 0;
     this.eyeHeight = 1.62;
@@ -45,7 +47,7 @@ export class CameraEngine {
   }
 
   setBaseFov(value) {
-    this.baseFov = clamp(Number(value) || 70, 30, 110);
+    this.baseFov = clamp(Math.round(Number(value) || 70), 30, 110);
   }
 
   /**
@@ -56,12 +58,17 @@ export class CameraEngine {
     this.eyeHeightOld = this.eyeHeight;
     this.eyeHeight += (player.eyeHeight - this.eyeHeight) * EYE_SMOOTH;
 
-    let target = 1.0;
-    if (flags.flying) target *= 1.1;
-    // AbstractClientPlayer.getFieldOfViewModifier: sprinting applies a +30%
-    // movement-speed attribute, giving (1.3 + 1) / 2 = 1.15. Creative flight
-    // can sprint too, so this multiplies the flying 1.1 modifier.
-    if (flags.sprinting) target *= 1.15;
+    // AbstractClientPlayer.getFieldOfViewModifier + Abilities walking speed.
+    // Sprinting's +30% movement-speed attribute is a multiplier on the
+    // movement-speed attribute; the resulting speed factor is averaged with 1.
+    let modifier = 1.0;
+    if (flags.flying) modifier *= 1.1;
+    if (this.walkingSpeed !== 0) {
+      const movementSpeed = this.walkingSpeed * (flags.sprinting ? this.sprintMultiplier : 1);
+      const speedFactor = movementSpeed / this.walkingSpeed;
+      modifier *= (speedFactor + 1.0) / 2.0;
+    }
+    const target = lerp(this.fovEffectScale, 1.0, modifier);
     this.oldFovModifier = this.fovModifier;
     this.fovModifier += (target - this.fovModifier) * FOV_SMOOTH;
     this.fovModifier = clamp(this.fovModifier, 0.1, 1.5);
@@ -99,12 +106,11 @@ export class CameraEngine {
       this.camera.lookAt(this._eye);
     }
 
-    // Projection / FOV. Camera.getFluidInCamera looks at the camera position,
-    // not the player's body/hitbox, so the medium is sampled here after the
-    // third-person offset has been applied.
-    let fov = this.baseFov * lerp(partial, this.oldFovModifier, this.fovModifier);
-    const fluid = this.getFluidAt(
-      this.camera.position.x, this.camera.position.y, this.camera.position.z);
+    // Projection / FOV. Camera.getFluidInCamera tests water in the camera's
+    // block (up to the water surface) and lava at the near-plane center and
+    // four corners, after the third-person offset has been applied.
+    let fov = Math.trunc(this.baseFov) * lerp(partial, this.oldFovModifier, this.fovModifier);
+    const fluid = this.getFluidInCamera();
     if (fluid === 'water' || fluid === 'lava') {
       fov *= lerp(this.fovEffectScale, 1.0, 0.85714287);
     }
@@ -115,6 +121,40 @@ export class CameraEngine {
     this.camera.near = 0.05;
     this.camera.far = this.depthFar;
     this.camera.updateProjectionMatrix();
+  }
+
+  getFluidInCamera() {
+    const cam = this.camera;
+    const pos = cam.position;
+    const blockY = Math.floor(pos.y);
+    // Water is checked only in the camera's own block, up to the fluid surface.
+    const cameraBlockWater = this.getFluidAt(
+      Math.floor(pos.x) + 0.5, blockY + 0.5, Math.floor(pos.z) + 0.5) === 'water';
+    if (cameraBlockWater && pos.y < blockY + 1) return 'water';
+
+    cam.updateMatrixWorld();
+    const e = cam.matrixWorld.elements;
+    const fx = -e[8], fy = -e[9], fz = -e[10];
+    const rx = e[0], ry = e[1], rz = e[2];
+    const ux = e[4], uy = e[5], uz = e[6];
+    const near = 0.05;
+    const halfHeight = Math.tan(Math.trunc(this.baseFov) * Math.PI / 360) * near;
+    const halfWidth = halfHeight * cam.aspect;
+    const px = pos.x + fx * near, py = pos.y + fy * near, pz = pos.z + fz * near;
+    const points = [
+      [px, py, pz],
+      [px + rx * halfWidth + ux * halfHeight, py + ry * halfWidth + uy * halfHeight, pz + rz * halfWidth + uz * halfHeight],
+      [px + rx * halfWidth - ux * halfHeight, py + ry * halfWidth - uy * halfHeight, pz + rz * halfWidth - uz * halfHeight],
+      [px - rx * halfWidth + ux * halfHeight, py - ry * halfWidth + uy * halfHeight, pz - rz * halfWidth + uz * halfHeight],
+      [px - rx * halfWidth - ux * halfHeight, py - ry * halfWidth - uy * halfHeight, pz - rz * halfWidth - uz * halfHeight],
+    ];
+    for (const [x, y, z] of points) {
+      const by = Math.floor(y);
+      const fluid = this.getFluidAt(
+        Math.floor(x) + 0.5, by + 0.5, Math.floor(z) + 0.5);
+      if (fluid === 'lava' && y <= by + 1) return 'lava';
+    }
+    return null;
   }
 
   /**

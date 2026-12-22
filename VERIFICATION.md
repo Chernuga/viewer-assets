@@ -97,8 +97,9 @@ engines:
 - look: 100 px at sensitivity 0.5 produces `-0.261799` rad (`-15°`), matching `f^3*8*0.15` degrees/pixel
 - eye smoothing: sneaking target `1.27`, camera eye reached `1.27004`; after
   release it moved back toward `1.62` (`1.60906`)
-- sprint modifier: `1.14996`, camera FOV `80.4966` at base 70
+- sprint modifier: exact `((0.1 * 1.3) / 0.1 + 1) / 2 = 1.15`; camera FOV interpolation reaches `1.15` at base 70
 - creative-flight sprint FOV: after cache-busting the camera module, flying+sprinting reached modifier `1.265` and FOV `88.5496` at base 70; non-sprinting flight stayed at `1.1`; ground sprinting stayed at `1.15`
+- FOV formula: base option is truncated to an integer, `fovEffectScale=0.5` produced target `lerp(0.5,1,1.265)=1.1325` and FOV `79.2758` at base 70, then restoring scale 1 returned to `1.265`; the camera module now implements source `getFluidInCamera` water-surface and near-plane lava checks
 - third-person boom: distance `4.0` without obstruction; `2.0` when a stone
   wall sat behind the player
 - front/back third person screenshots rendered the avatar from the expected

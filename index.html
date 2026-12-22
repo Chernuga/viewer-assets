@@ -174,7 +174,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BlockOverlay } from './viewer/engine.js?v=11';
-import { CameraEngine } from './viewer/movement/camera.js?v=3';
+import { CameraEngine } from './viewer/movement/camera.js?v=4';
 import { LookEngine } from './viewer/movement/input.js?v=2';
 import { MovementEngine } from './viewer/movement/movement.js?v=3';
 
@@ -3386,12 +3386,14 @@ const player = {
 const lookEngine = new LookEngine();
 const cameraEngine = new CameraEngine(camera, {
   baseFov: 70,
+  walkingSpeed: WALK_ACCEL,
+  sprintMultiplier: SPRINT_ACCEL_MULT,
   depthFar: 5000,
   isVisualBlockWorld: (x, y, z) => {
     const id = blockIdAtWorld(x, y, z);
     return !!id && id !== 'minecraft:air';
   },
-  // Camera.getFluidInCamera: sample the camera/eye position, not the body.
+  // World sampler for Camera.getFluidInCamera (camera block + near-plane).
   getFluidAt: (x, y, z) => {
     if (isWaterAtWorld(x, y, z)) return 'water';
     if (isLavaAtWorld(x, y, z)) return 'lava';
