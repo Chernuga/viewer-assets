@@ -127,6 +127,13 @@
         </div>
         <div class="setting">
           <div class="setting-head">
+            <label for="sensitivitySlider">Mouse sensitivity</label>
+            <span id="sensitivityValue">100%</span>
+          </div>
+          <input id="sensitivitySlider" type="range" min="0" max="200" step="1" value="100" />
+        </div>
+        <div class="setting">
+          <div class="setting-head">
             <label for="reflectionStrengthSlider">Reflection strength</label>
             <span id="reflectionValue">50%</span>
           </div>
@@ -3338,6 +3345,7 @@ const EYE_SMOOTH_RATE = 18;
 const COLLISION_EPS = 1e-7;
 const PLAYER_MODE_KEY = 'voxelBuilderViewMode';
 const FOV_STORAGE_KEY = 'voxelBuilderFov';
+const SENSITIVITY_STORAGE_KEY = 'voxelBuilderMouseSensitivity';
 
 const player = {
   pos: new THREE.Vector3(camera.position.x, camera.position.y - EYE_HEIGHT, camera.position.z),
@@ -5824,10 +5832,31 @@ function setBaseFov(value, persist = true) {
   }
 }
 
+function updateSensitivityUi(value) {
+  const slider = document.getElementById('sensitivitySlider');
+  const sliderValue = Math.round(value * 200);
+  if (slider && Number(slider.value) !== sliderValue) slider.value = String(sliderValue);
+  const label = document.getElementById('sensitivityValue');
+  if (label) label.textContent = value <= 0 ? 'Min' : (value >= 1 ? 'Max' : `${sliderValue}%`);
+}
+
+// Minecraft's Options.sensitivity is a 0..1 double displayed as 0..200%.
+// The actual turn formula lives in LookEngine / MouseHandler.
+function setMouseSensitivity(value, persist = true) {
+  const sensitivity = Math.max(0, Math.min(1, Number(value) || 0));
+  if (!CONFIG.player) CONFIG.player = {};
+  CONFIG.player.mouseSensitivity = sensitivity;
+  updateSensitivityUi(sensitivity);
+  if (persist) localStorage.setItem(SENSITIVITY_STORAGE_KEY, String(sensitivity));
+}
+
 function initPlayerController() {
   const cfg = CONFIG.player || {};
   const savedFov = parseFloat(localStorage.getItem(FOV_STORAGE_KEY));
   const fov = Number.isFinite(savedFov) ? savedFov : (cfg.fov ?? 70);
+  const savedSensitivity = parseFloat(localStorage.getItem(SENSITIVITY_STORAGE_KEY));
+  setMouseSensitivity(
+    Number.isFinite(savedSensitivity) ? savedSensitivity : (cfg.mouseSensitivity ?? 0.5), false);
   player.fov = fov;
   setBaseFov(fov, false);
   cameraEngine.setBaseFov(fov);
@@ -6196,6 +6225,9 @@ document.addEventListener('keydown', (e) => {
 
 document.getElementById('fovSlider').addEventListener('input', (e) => {
   setBaseFov(e.target.value, true);
+});
+document.getElementById('sensitivitySlider').addEventListener('input', (e) => {
+  setMouseSensitivity(Number(e.target.value) / 200, true);
 });
 
 document.getElementById('reflectionStrengthSlider').addEventListener('input', (e) => {

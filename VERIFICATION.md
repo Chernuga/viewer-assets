@@ -96,6 +96,7 @@ engines:
 - mouse: `LookEngine.turn(player, 500, 0, 0.5)` now applies the full 500 px and produces yaw `-1.3089969` rad (`-75°`, expected `500 * 0.15°/px`); the previous 120 px cap would only have produced `-18°`
 - mouse: only the first move after pointer capture is ignored, matching `MouseHandler.onMove`; `window.__mouseStats` now has `ignoredFirst`, `applied` and `lastRaw`, with no spike/long-gap/clamp branches left
 - look: 100 px at sensitivity 0.5 produces `-0.261799` rad (`-15°`), matching `f^3*8*0.15` degrees/pixel
+- mouse sensitivity UI: setting the slider to 86% stored `0.43`, displayed `86%`, and `degreesPerPixel(0.43)` returned `0.1152862944` exactly matching `(0.43*0.6+0.2)^3*8*0.15`; restoring the slider returned to `100%` / `0.5` / `0.15°/px`
 - eye smoothing: sneaking target `1.27`, camera eye reached `1.27004`; after
   release it moved back toward `1.62` (`1.60906`)
 - sprint modifier: exact `((0.1 * 1.3) / 0.1 + 1) / 2 = 1.15`; camera FOV interpolation reaches `1.15` at base 70

@@ -400,6 +400,12 @@ pressing Esc closes it.
 
 The FOV slider applies live to both cameras and is stored in `localStorage`
 (`voxelBuilderFov`), overriding `player.fov` from the config on later loads. The
+**Mouse sensitivity** slider uses the Minecraft 0..1 setting shown as 0..200%
+(default `0.5` = 100%), stored in `voxelBuilderMouseSensitivity`; the initial
+value comes from `player.mouseSensitivity`. It can be set to the same displayed
+percentage as Java Edition. The turn formula is copied from `MouseHandler` and
+`Entity.turn`: `f = sensitivity*0.6 + 0.2`, then
+`f*f*f * 8 * 0.15` degrees per mouse unit. The
 reflection-strength slider scales all reflective materials and is stored in
 `voxelBuilderReflectionStrength`; `render.reflectionStrength` sets its initial
 value (0.5 = 50% default). The heightmap-resolution slider rebuilds the world
