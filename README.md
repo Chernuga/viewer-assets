@@ -156,16 +156,20 @@ overlay stays aligned under the command bar and in windowed mode.
 This split exists because weighted OIT is appropriate for small solid
 translucent cubes but not for a large animated connected fluid surface.
 
-### Mobile rendering scale
+### Mobile rendering
 
-On touch devices the internal WebGL pixel ratio is capped at 1.5, while DOM
-controls stay at full device resolution. A rolling frame-time monitor lowers
-the internal render scale in steps down to 0.65 when the average drops below
-about 38 fps, and raises it back toward 1.0 only when average frames are faster
-than about 57 fps. This targets view-dependent fill-rate drops (dense
-alpha-tested tall grass/crops/leaves filling the screen; looking at the sky is
-cheap). Heightmaps and reflections remain optional shader-cost multipliers in
-Settings.
+Touch devices keep the full native WebGL resolution (up to 3x device pixel
+ratio); the resolution is not automatically reduced. Instead mobile saves
+fragment and CPU work:
+
+- block materials use stock Lambert shading without heightmap relief,
+  reflection/env-map sampling or surface-map shaders;
+- leaves self-cull faces between identical adjacent leaf blocks;
+- translucent face sorting is throttled to 15 Hz instead of every frame.
+
+Heightmaps, reflections and translucent sorting remain enabled on desktop.
+This targets dense alpha-tested foliage, where the bottleneck is per-fragment
+shader cost while looking through many foliage layers.
 
 ### Player model
 

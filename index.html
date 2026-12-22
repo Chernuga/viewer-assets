@@ -314,7 +314,6 @@ const IS_TOUCH = new URLSearchParams(location.search).has('touch') ||
   matchMedia('(pointer: coarse)').matches ||
   /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 document.body.classList.toggle('touch', IS_TOUCH);
-let renderScale = 1;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x071014);
 const initialWidth = viewerEl?.clientWidth || window.innerWidth;
@@ -322,7 +321,7 @@ const initialHeight = viewerEl?.clientHeight || window.innerHeight;
 const camera = new THREE.PerspectiveCamera(50, initialWidth / initialHeight, 0.1, 5000);
 camera.position.set(6, 6, 6);
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, IS_TOUCH ? 1.5 : 3.0) * renderScale);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 3.0));
 
 let blockOverlay = null;
 try {
@@ -346,7 +345,7 @@ function fitViewer() {
   lastFitH = h;
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, IS_TOUCH ? 1.5 : 3.0) * renderScale);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 3.0));
   renderer.setSize(w, h, false);
   renderer.setViewport(0, 0, w, h);
   renderer.setScissorTest(false);
@@ -1954,7 +1953,8 @@ const SELF_CULL_CLASSES = new Set([
   'HoneyBlock', 'SlimeBlock', 'IceBlock',
 ]);
 function isSelfCullingBlock(id) {
-  return SELF_CULL_CLASSES.has(blockPhysics(id)?.class);
+  const cls = blockPhysics(id)?.class;
+  return SELF_CULL_CLASSES.has(cls) || (IS_TOUCH && !!cls && cls.endsWith('LeavesBlock'));
 }
 
 /* Leaves are alpha-cutout, not translucent, but they must not count as opaque
@@ -2013,6 +2013,15 @@ function getBlockMaterial(texPath, tintIndex, translucent, flat) {
   if (tintIndex !== undefined) mat.color = getTintColor(tintIndex);
 
   mat.userData.texturePath = texPath;
+
+  // Mobile fill-rate: keep the full native resolution but use the stock
+  // Lambert material. Heightmap relief and reflection/env sampling are the
+  // expensive per-fragment extras for dense cutout foliage.
+  if (IS_TOUCH) {
+    blockMaterialCache.set(key, mat);
+    return mat;
+  }
+
   const reflectionStrength = getReflectionStrength(texPath);
   if (texture !== magentaTex && !solidTranslucent) {
     // Translucent faces reflect across the whole side; cutout/opaque faces use
@@ -6143,31 +6152,7 @@ function updateEnvironmentEffects() {
   }
 }
 
-// Mobile fill-rate is dominated by dense alpha-tested foliage and high-DPR
-// frames. Start at a 1.5x effective cap and adapt the internal render scale;
-// DOM controls remain at full device resolution.
-let qualityAccum = 0, qualityFrames = 0, qualityCooldown = 0, qualityWarmup = 3;
-function adaptMobileResolution(delta) {
-  if (!IS_TOUCH || document.hidden) return;
-  if (qualityWarmup > 0) { qualityWarmup -= delta; return; }
-  if (qualityCooldown > 0) { qualityCooldown -= delta; return; }
-  if (delta > 0.25) return;
-  qualityAccum += delta;
-  qualityFrames++;
-  if (qualityAccum < 1.5) return;
-  const avg = qualityAccum / qualityFrames;
-  qualityAccum = 0;
-  qualityFrames = 0;
-  let next = renderScale;
-  if (avg > 1 / 38) next = Math.max(0.65, renderScale - 0.15);
-  else if (avg < 1 / 57 && renderScale < 1) next = Math.min(1, renderScale + 0.05);
-  if (next !== renderScale) {
-    renderScale = next;
-    qualityCooldown = 1.5;
-    fitViewer();
-  }
-}
-
+let translucentSortTimer = 1;
 function animate() {
   requestAnimationFrame(animate);
   ensureViewport();
@@ -6192,8 +6177,11 @@ function animate() {
   updateEnvironmentEffects();
   updateLighting();
   updateReflections(delta);
-  sortTranslucentFaces();
-  adaptMobileResolution(delta);
+  translucentSortTimer += delta;
+  if (!IS_TOUCH || translucentSortTimer >= 1 / 15) {
+    translucentSortTimer = 0;
+    sortTranslucentFaces();
+  }
   renderer.resetState();
   renderer.render(scene, camera);
   if (blockOverlay) {
@@ -6878,7 +6866,6 @@ window.__cameraEngine = cameraEngine;
 window.__movementEngine = movementEngine;
 window.__player = player;
 window.__renderer = renderer;
-window.__getRenderScale = () => renderScale;
 window.__playerInput = playerInput;
 window.__setDayElapsed = (seconds) => { dayElapsed = Number(seconds) || 0; };
 window.__getDayElapsed = () => dayElapsed;
