@@ -8,10 +8,6 @@ function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
  * by 0.15 degrees per unit before applying them to the view rotation.
  */
 export class LookEngine {
-  constructor() {
-    this.maxStep = 120;
-  }
-
   degreesPerPixel(sensitivity = 0.5) {
     const f = sensitivity * 0.6 + 0.2;
     return f * f * f * 8 * 0.15;
@@ -21,8 +17,11 @@ export class LookEngine {
    *  The player stores yaw/pitch in radians, so the documented per-pixel
    *  degrees are converted before being applied. */
   turn(player, movementX, movementY, sensitivity = 0.5) {
-    const dx = clamp(Number(movementX) || 0, -this.maxStep, this.maxStep);
-    const dy = clamp(Number(movementY) || 0, -this.maxStep, this.maxStep);
+    // MouseHandler accumulates raw pointer-lock deltas and turns the player
+    // without a per-event clamp or dropped spikes. Apply the full delta here;
+    // dropping or limiting fast flicks makes the camera visibly stutter.
+    const dx = Number(movementX) || 0;
+    const dy = Number(movementY) || 0;
     const radiansPerPixel = this.degreesPerPixel(sensitivity) * Math.PI / 180;
     player.yaw -= dx * radiansPerPixel;
     player.pitch = clamp(player.pitch - dy * radiansPerPixel, -PITCH_LIMIT, PITCH_LIMIT);

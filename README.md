@@ -106,24 +106,16 @@ Press `G` or use **Settings → Elytra: On/Off**.
 - Durability, wall-impact damage, firework boosts and server movement checks
   are not implemented in this single-player viewer.
 
-### Mouse spike handling
+### Mouse input
 
-Pointer lock can emit synthetic `movementX/movementY` recenter events when it
-is acquired or reacquired, and browsers can deliver a large delta after a
-long event gap. The old guard only skipped the first event when its delta was
-over 20 px, then clamped later spikes to 120 px — still enough for a visible
-flick.
+The viewer applies pointer-lock movement the same way as 26.3 `MouseHandler`:
+the first move following cursor capture is ignored, then every raw
+`movementX/movementY` delta is applied in full. There is no per-event clamp, no
+distance spike drop, and no long-gap discard. The previous 120 px cap and
+large-delta filters made normal fast mouse motion gradually slow the camera or
+stop it for an event even though the renderer was still running at full FPS.
 
-The viewer now:
-
-- ignores the first mouse event unconditionally after pointer lock;
-- ignores all mouse input for 200 ms after lock acquisition;
-- drops per-event deltas above 240 px instead of clamping them into a turn;
-- drops a >30 px event after a >220 ms gap;
-- clamps ordinary deltas to 120 px.
-
-`window.__mouseStats` records `ignoredFirst`, `spikes`, `longGaps`, `applied`
-and the last raw delta for diagnosis.
+`window.__mouseStats` records `ignoredFirst`, `applied` and the last raw delta.
 
 ## Transparent rendering split
 

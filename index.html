@@ -175,7 +175,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BlockOverlay } from './viewer/engine.js?v=11';
 import { CameraEngine } from './viewer/movement/camera.js?v=4';
-import { LookEngine } from './viewer/movement/input.js?v=2';
+import { LookEngine } from './viewer/movement/input.js?v=3';
 import { MovementEngine } from './viewer/movement/movement.js?v=3';
 
 const errorOverlay = document.getElementById('errorOverlay');
@@ -3417,10 +3417,7 @@ let cameraMode = 'creative';
 let elytraMode = false;
 let pointerLocked = false;
 let ignoreFirstMouseMove = false;
-let mouseIgnoreUntil = 0;
-let lastMouseMoveAt = 0;
-const mouseStats = { ignoredFirst: 0, spikes: 0, longGaps: 0, applied: 0, lastRaw: [0, 0] };
-const MAX_MOUSE_STEP = 120;
+const mouseStats = { ignoredFirst: 0, applied: 0, lastRaw: [0, 0] };
 let keyboardLockActive = false;
 let hudRefreshTimer = 0;
 
@@ -5944,50 +5941,30 @@ window.addEventListener('blur', () => clearPlayerInput());
 document.addEventListener('mousemove', (e) => {
   if (!pointerLocked || cameraMode !== 'creative') return;
 
-  const now = performance.now();
-  if (now < mouseIgnoreUntil) return;
-
   const rawX = Number(e.movementX) || 0;
   const rawY = Number(e.movementY) || 0;
   mouseStats.lastRaw = [rawX, rawY];
 
-  // Pointer lock commonly emits one or more synthetic recenter deltas on
-  // entry. Ignore the first event outright, and reject impossible spikes
-  // instead of clamping them into a visible camera flick.
+  // MouseHandler.onMove ignores only the first move after the cursor is
+  // grabbed. Every subsequent raw delta is accumulated/applied in full —
+  // vanilla has no distance clamp, spike filter or long-gap discard. Those
+  // guards made the viewer's camera slow down and stop during ordinary fast
+  // mouse motion even while the renderer was still running at full FPS.
   if (ignoreFirstMouseMove) {
     ignoreFirstMouseMove = false;
     mouseStats.ignoredFirst++;
-    lastMouseMoveAt = now;
     return;
   }
-  if (Math.abs(rawX) > MAX_MOUSE_STEP * 2 || Math.abs(rawY) > MAX_MOUSE_STEP * 2) {
-    mouseStats.spikes++;
-    lastMouseMoveAt = now;
-    return;
-  }
-  // A long gap (alt-tab, pointer reacquire) followed by a large delta is
-  // another source of snapping. Drop that one event and resume next frame.
-  if (lastMouseMoveAt && now - lastMouseMoveAt > 220 &&
-      Math.abs(rawX) + Math.abs(rawY) > 30) {
-    mouseStats.longGaps++;
-    lastMouseMoveAt = now;
-    return;
-  }
-  lastMouseMoveAt = now;
   mouseStats.applied++;
 
-  const movementX = Math.max(-MAX_MOUSE_STEP, Math.min(MAX_MOUSE_STEP, rawX));
-  const movementY = Math.max(-MAX_MOUSE_STEP, Math.min(MAX_MOUSE_STEP, rawY));
   const sensitivity = CONFIG.player?.mouseSensitivity ?? 0.5;
-  lookEngine.turn(player, movementX, movementY, sensitivity);
+  lookEngine.turn(player, rawX, rawY, sensitivity);
 });
 
 document.addEventListener('pointerlockchange', () => {
   pointerLocked = document.pointerLockElement === canvas;
   if (pointerLocked) {
     ignoreFirstMouseMove = true;
-    mouseIgnoreUntil = performance.now() + 200;
-    lastMouseMoveAt = 0;
   } else {
     clearPlayerInput();
     disableKeyboardLock();
