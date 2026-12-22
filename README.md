@@ -174,8 +174,8 @@ input is accepted too:
 
 ### Mobile rendering
 
-Touch devices keep the full native WebGL resolution (up to 3x device pixel
-ratio); the resolution is not automatically reduced. Instead mobile saves
+The WebGL canvas always uses the native device pixel ratio; there is no
+internal resolution cap or adaptive reduction. Instead mobile saves
 fragment and CPU work:
 
 - block materials use stock Lambert shading without heightmap relief,

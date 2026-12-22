@@ -65,7 +65,7 @@ engines:
 - culling: rotated blockstate and element cullface directions are transformed before neighbour lookup
 - mobile controls: with ?touch=1 the control overlay rect equals visualViewport (500x320); elementFromPoint at jump top/center/bottom all returns mobileJump
 - mobile controls: synthetic sneak pointerdown/up gives sneak=true then false (hold, not toggle); jump pointerdown/up gives jump=true then false; 6px invisible hit expansion on buttons
-- mobile performance: at emulated devicePixelRatio 3 the renderer keeps pixelRatio=3 and a 2400x792 canvas for an 800x360 CSS viewport; no adaptive render-scale cap
+- resolution: at emulated devicePixelRatio 4 the renderer uses pixelRatio=4 and a 3200x1056 canvas for an 800x360 CSS viewport; no DPR cap or adaptive scale
 - mobile performance: stock Lambert block materials skip heightmap/reflection shaders and translucent sorting is throttled to 15 Hz; leaves keep all faces on mobile
 - chunk occlusion: a 32x32x32 stone block test produced 8 chunks, 3 hidden and 8 active occlusion queries with the closed query hull; a water-over-stone test kept all chunks visible (hidden=0) so transparent water did not occlude the floor
 - chunk occlusion: stale false results are rejected when the camera moved >1 block or rotated more than a few degrees during the query; chunks not fully inside the central viewport are never occlusion-hidden
