@@ -224,8 +224,25 @@ The third-person player avatar now uses the correct 64x64 wide-skin layout:
 - The 32-pixel model is rendered at 0.9375 scale, matching the 1.8-block
   player pose.
 - Arms and legs rotate around shoulder/hip pivots instead of their centers.
-- The head pitches with the view, walking is suppressed while flying/swimming,
-  and crouching lowers the upper body.
+- The torso, arms and head share a hip pivot, so the upper body can lean
+  without separating from the legs. Legs remain on their own hip pivots.
+- Animation poses blend with exponential damping instead of snapping.
+- Idle has slow breathing, slight arm sway and a small creative-flight hover
+  bob. Walking/running drives alternating arm and leg swing with a body bob;
+  the swing amount follows horizontal ground speed and fades out in the air.
+- Crouching lowers the upper body, leans it forward and keeps the head
+  upright. Creative flight leans slightly into horizontal movement and pulls
+  the arms back.
+- Airborne falling spreads the arms slightly. Swimming uses the horizontal
+  pose, reaches forward with the arms and adds an alternating flutter kick.
+  Fall-flying/elytra uses the horizontal pose, trailing arms and legs with a
+  small flutter and a forward-looking head.
+- The head pitches with the view and counter-rotates against torso/root lean.
+  The documented horizontal swimming/fall-flying poses still use the same
+  normal hitbox and eye-height rules; animation does not change movement.
+
+These are viewer-side procedural poses rather than a claim of bit-exact Java
+`HumanoidModel` animation values. The elytra wing mesh is still not modeled.
 
 The inventory preview uses the same corrected face mapping and left-limb
 regions.

@@ -76,6 +76,10 @@ engines:
 - overlay context: page has one canvas only; BlockOverlay uses Three's context and the main drawing-buffer size; no engine-canvas element
 - player model: front/back views show an upright Steve face, teal shoulders with skin forearms, and blue trouser legs with shoes at the bottom; left limbs use their own texture regions
 - player model: model scale, head pitch, crouch offset and shoulder/hip pivots are applied in third person
+- player animation: torso/head/arms reparent under a hip pivot; ground walking reached walkAmount 1.175 with phase 2.00, visible opposing arm and leg swing, and crouching reached crouchAmount 0.998 with torso lean 0.419 rad
+- player animation: swimming reached swimAmount 1.0 with the horizontal root tilt (1.571 rad), upright head (-1.571 rad) and forward-reaching arms; fall-flying reached glideAmount 0.998 with root tilt 1.567 rad and a trailing-limb pose
+- player animation: creative flight reached flightAmount 0.985 and leaned the torso 0.167 rad during horizontal movement; idle breath/arm sway and the airborne arm spread run continuously without changing movement state
+- player animation: the third-person model still has the original skin UVs and limb pivots, and the elytra wing mesh remains explicitly out of scope
 - overlay culling: stone-only scene -> overlay visible=false; honey in view -> visible=true; honey behind camera -> visible=false; main canvas remains visible throughout
 - shared-context rendering: honey/slime composite blends over the Three scene; glass/ice/water still render through Three when no OIT batch is visible
 - OIT depth: honey remains visible from front, close side and far corner views after resetting depthMask before the target clear
