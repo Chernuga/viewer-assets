@@ -6235,9 +6235,21 @@ const OCC_UNIT_CUBE = [
   0,1,0, 1,1,0, 1,1,1,  0,1,0, 1,1,1, 0,1,1,
 ];
 let occState = null;
+const OCC_DISABLED = new URLSearchParams(location.search).has('noocc');
+let occLastX = NaN, occLastY = NaN, occLastZ = NaN, occLastQx = 0, occLastQy = 0, occLastQz = 0, occLastQw = 1;
 const occQueries = new Map();
 const occFrustum = new THREE.Frustum();
 const occProjView = new THREE.Matrix4();
+function occBoxFullyOnScreen(box) {
+  const p = new THREE.Vector3();
+  for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
+    p.set(x, y, z).applyMatrix4(camera.matrixWorldInverse);
+    if (p.z >= -camera.near) return false;
+    p.applyMatrix4(camera.projectionMatrix);
+    if (Math.abs(p.x) > 0.95 || Math.abs(p.y) > 0.95 || p.z < -1 || p.z > 1) return false;
+  }
+  return true;
+}
 
 function initOcclusionQueries() {
   const gl = renderer.getContext();
@@ -6295,11 +6307,32 @@ function clearOcclusionCulling() {
 }
 
 function updateOcclusionCulling() {
+  if (OCC_DISABLED) {
+    for (const chunk of worldChunks.values()) for (const mesh of chunk.meshes) mesh.visible = true;
+    return;
+  }
   if (!worldChunks.size) { if (occQueries.size) clearOcclusionCulling(); return; }
   if (!occState) occState = initOcclusionQueries();
   const st = occState;
   if (!st) return;
   const gl = st.gl;
+
+  // A camera jump invalidates every cached visibility result. This is what
+  // prevents chunks that were hidden in the old view from staying missing
+  // when they enter the new view at the screen edge.
+  const mdx = camera.position.x - occLastX;
+  const mdy = camera.position.y - occLastY;
+  const mdz = camera.position.z - occLastZ;
+  const mdot = Math.abs(
+    camera.quaternion.x * occLastQx + camera.quaternion.y * occLastQy +
+    camera.quaternion.z * occLastQz + camera.quaternion.w * occLastQw);
+  if (!Number.isFinite(mdx) || mdx * mdx + mdy * mdy + mdz * mdz > 1.0 || mdot < 0.997) {
+    for (const rec of occQueries.values()) rec.occluded = false;
+  }
+  occLastX = camera.position.x; occLastY = camera.position.y; occLastZ = camera.position.z;
+  occLastQx = camera.quaternion.x; occLastQy = camera.quaternion.y; occLastQz = camera.quaternion.z; occLastQw = camera.quaternion.w;
+  camera.updateMatrixWorld();
+  camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
 
   // Resolve previous-frame queries.
   for (const [key, rec] of occQueries) {
@@ -6322,7 +6355,8 @@ function updateOcclusionCulling() {
           camera.quaternion.z * (rec.qz ?? camera.quaternion.z) +
           camera.quaternion.w * (rec.qw ?? camera.quaternion.w));
         const stable = dx * dx + dy * dy + dz * dz < 1.0 && dot > 0.997;
-        rec.occluded = stable;
+        const chunk = worldChunks.get(key);
+        rec.occluded = stable && !!chunk && occBoxFullyOnScreen(chunk.box);
       }
     }
   }
@@ -6337,12 +6371,11 @@ function updateOcclusionCulling() {
   for (const [key, chunk] of worldChunks) {
     let rec = occQueries.get(key);
     if (!rec) { rec = { query: null, occluded: false, viewX: 0, viewY: 0, viewZ: 0, qx: 0, qy: 0, qz: 0, qw: 1 }; occQueries.set(key, rec); }
+    if (rec.occluded && !occBoxFullyOnScreen(chunk.box)) rec.occluded = false;
     for (const mesh of chunk.meshes) mesh.visible = !rec.occluded;
     if (rec.occluded) st.hidden++;
   }
 
-  camera.updateMatrixWorld();
-  camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
   occProjView.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   occFrustum.setFromProjectionMatrix(occProjView);
 
@@ -6367,8 +6400,11 @@ function updateOcclusionCulling() {
     const rec = occQueries.get(key);
     if (!rec || rec.query) continue;
     rec.query = gl.createQuery();
-    gl.uniform3f(st.uMin, chunk.box.min.x, chunk.box.min.y, chunk.box.min.z);
-    gl.uniform3f(st.uMax, chunk.box.max.x, chunk.box.max.y, chunk.box.max.z);
+    // Pad the query hull slightly so coplanar visible chunk faces (for example
+    // a flat stone plane) cannot lose a LEQUAL depth tie to their own pixels.
+    const occPad = 0.5;
+    gl.uniform3f(st.uMin, chunk.box.min.x - occPad, chunk.box.min.y - occPad, chunk.box.min.z - occPad);
+    gl.uniform3f(st.uMax, chunk.box.max.x + occPad, chunk.box.max.y + occPad, chunk.box.max.z + occPad);
     gl.beginQuery(gl.ANY_SAMPLES_PASSED, rec.query);
     gl.drawArrays(gl.TRIANGLES, 0, 36);
     gl.endQuery(gl.ANY_SAMPLES_PASSED);

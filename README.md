@@ -199,7 +199,11 @@ look wrongly occluded. Fully occluded chunks are hidden on the next frame;
 results are asynchronous and conservative (an AABB that intersects an occluder
 stays visible). A false result is ignored if the camera moved more than one
 block or rotated more than a few degrees while the query was in flight, so
-newly visible chunks do not pop in a frame late. Transparent
+newly visible chunks do not pop in a frame late. Chunks whose AABB is not fully
+inside the central viewport are never occlusion-hidden; this prevents
+screen-edge chunks (and a flat plane seen from its middle) from developing
+missing triangles. The query hull is padded by 0.5 block to break coplanar
+depth ties in favor of keeping geometry visible. Transparent
 Three materials do not write depth, so water/glass cannot falsely occlude
 terrain behind them. Opaque/cutout terrain writes depth normally. This affects
 the main Three path; the honey/slime OIT overlay still uses whole-batch bounds.
