@@ -180,12 +180,30 @@ fragment and CPU work:
 
 - block materials use stock Lambert shading without heightmap relief,
   reflection/env-map sampling or surface-map shaders;
-- leaves self-cull faces between identical adjacent leaf blocks;
 - translucent face sorting is throttled to 15 Hz instead of every frame.
 
 Heightmaps, reflections and translucent sorting remain enabled on desktop.
 This targets dense alpha-tested foliage, where the bottleneck is per-fragment
 shader cost while looking through many foliage layers.
+
+### Chunked frustum and occlusion culling
+
+World geometry is split into 16x16x16 chunks per material. Each chunk gets a
+world-space AABB, so Three's normal frustum culling can reject offscreen
+chunks instead of only testing one whole-world material mesh.
+
+After the opaque scene is rendered, WebGL2 `ANY_SAMPLES_PASSED` occlusion
+queries draw each in-frustum chunk's AABB against the depth buffer. Fully
+occluded chunks are hidden on the next frame; results are asynchronous and
+conservative (an AABB that intersects an occluder stays visible). Transparent
+Three materials do not write depth, so water/glass cannot falsely occlude
+terrain behind them. Opaque/cutout terrain writes depth normally. This affects
+the main Three path; the honey/slime OIT overlay still uses whole-batch bounds.
+
+Flat grass/crops are modeled as crossed planes and must remain `DoubleSide`;
+a single plane is one surface and costs the same whether viewed from the front
+or back. Backface culling would make half of each plant disappear. Full solid
+cubes already use material backface culling and neighbor face culling.
 
 ### Player model
 
