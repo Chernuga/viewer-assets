@@ -59,8 +59,9 @@ export class CameraEngine {
     let target = 1.0;
     if (flags.flying) target *= 1.1;
     // AbstractClientPlayer.getFieldOfViewModifier: sprinting applies a +30%
-    // movement-speed attribute, giving (1.3 + 1) / 2 = 1.15.
-    if (flags.sprinting && !flags.flying) target *= 1.15;
+    // movement-speed attribute, giving (1.3 + 1) / 2 = 1.15. Creative flight
+    // can sprint too, so this multiplies the flying 1.1 modifier.
+    if (flags.sprinting) target *= 1.15;
     this.oldFovModifier = this.fovModifier;
     this.fovModifier += (target - this.fovModifier) * FOV_SMOOTH;
     this.fovModifier = clamp(this.fovModifier, 0.1, 1.5);

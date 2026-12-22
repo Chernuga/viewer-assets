@@ -471,7 +471,10 @@ vertical impulse with 0.6 drag, and the player auto-steps up 0.6 blocks. The
 hitbox is 0.6x1.8 (1.5 when sneaking) with a 1.62 eye height (1.27 sneaking).
 The crouch eye-height transition is smoothed at render rate instead of ticking
 in 20 Hz steps. Sneaking backs away from ledges, and the FOV widens while flying
-and sprinting. A safety floor stops the player at 100 blocks below the lowest
+and sprinting. The FOV modifiers follow `AbstractClientPlayer.getFieldOfViewModifier`:
+flying is 1.1, sprinting is 1.15 (from the +30% movement-speed attribute), and
+creative flight can sprint too, giving 1.265 combined before the 0.5/tick
+smoothing. A safety floor stops the player at 100 blocks below the lowest
 placed block, so walking off the build cannot drop into an endless fall.
 
 `viewer/block_properties.json` is generated from the 26.3 block registry and
