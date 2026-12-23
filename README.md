@@ -208,7 +208,10 @@ The pass is intentionally kept off the hot camera-motion path:
 
 - any meaningful camera movement (or a projection/FOV change) invalidates all
   cached occlusion state at once and shows the normal frustum-culled world;
-  no occlusion queries run while the camera is moving;
+  no occlusion queries run while the camera is moving. Movement is compared
+  against the pose the cached visibility belongs to, not just the previous
+  frame — otherwise many small touch-pan steps below the per-frame threshold
+  could add up to a large rotation while old chunks stayed hidden;
 - once the camera is still, each chunk is queried once for that view, with at
   most 16 queries submitted per frame; large worlds accumulate over still
   frames instead of submitting a full-world burst in one frame;
@@ -221,6 +224,8 @@ This replaces the old always-every-frame query pass (which created a query
 object for every in-frustum chunk every frame and caused device stutters).
 `window.__occlusionStats` exposes `chunks`, `hidden`, `queries`, `pending`,
 `needs` and `stable`. The honey/slime OIT overlay still uses whole-batch bounds.
+Appending `?noocc` to the viewer URL disables the occlusion-query pass for
+diagnosis; `?noocc` does not disable normal frustum culling or distance culling.
 
 Flat grass/crops are modeled as crossed planes and must remain `DoubleSide`;
 a single plane is one surface and costs the same whether viewed from the front

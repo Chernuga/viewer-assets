@@ -7166,6 +7166,9 @@ function deleteOcclusionQueries() {
 function clearOcclusionCulling() {
   deleteOcclusionQueries();
   occStableView = false;
+  occLastX = NaN; occLastY = NaN; occLastZ = NaN;
+  occLastQx = 0; occLastQy = 0; occLastQz = 0; occLastQw = 1;
+  occLastFov = NaN; occLastAspect = NaN; occLastFar = NaN;
   for (const chunk of worldChunks.values()) {
     for (const mesh of chunk.meshes) mesh.visible = true;
   }
@@ -7205,15 +7208,18 @@ function updateOcclusionCulling() {
     camera.quaternion.x * occLastQx + camera.quaternion.y * occLastQy +
     camera.quaternion.z * occLastQz + camera.quaternion.w * occLastQw);
   const moved = !Number.isFinite(mdx) || mdx * mdx + mdy * mdy + mdz * mdz > 1e-4 || mdot < 0.999999;
-  occLastX = camera.position.x; occLastY = camera.position.y; occLastZ = camera.position.z;
-  occLastQx = camera.quaternion.x; occLastQy = camera.quaternion.y; occLastQz = camera.quaternion.z; occLastQw = camera.quaternion.w;
   const projectionChanged = camera.fov !== occLastFov || camera.aspect !== occLastAspect || camera.far !== occLastFar;
   occLastFov = camera.fov; occLastAspect = camera.aspect; occLastFar = camera.far;
 
   // A moving camera invalidates every cached result (no stale chunks at the
-  // screen edge). We reset once per movement, not once per moved frame.
+  // screen edge). occLast* is the pose the visibility cache belongs to, not
+  // the previous frame: comparing against the previous frame alone lets many
+  // sub-threshold touch-pan frames accumulate into a large rotation while old
+  // chunks stay hidden.
   if (moved || projectionChanged) {
     if (occStableView || occQueries.size !== worldChunks.size) resetOcclusionView();
+    occLastX = camera.position.x; occLastY = camera.position.y; occLastZ = camera.position.z;
+    occLastQx = camera.quaternion.x; occLastQy = camera.quaternion.y; occLastQz = camera.quaternion.z; occLastQw = camera.quaternion.w;
     occStableView = false;
     window.__occlusionStats = { chunks: worldChunks.size, hidden: 0, queries: 0,
       pending: 0, needs: occNeedsCount, stable: false };
