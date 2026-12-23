@@ -410,7 +410,7 @@ each capture is six extra scene renders; the config defaults are
 
 ## Settings menu
 
-Only **Build** stays in the header. The **Settings** button below it opens a
+**Build**, **Upload .mca**, and **Settings** stay in the header. The **Settings** button opens a
 dropdown containing the field-of-view slider (30-110°), the reflection-strength
 slider (0-100%), the heightmap toggle, the heightmap-resolution slider
 (16/256/512 px), the reflections mode cycle (Off/Normal/Minimal/Flat), the
@@ -457,6 +457,41 @@ automatic day cycle from the held time. The clock and Auto flag persist in
 `player.timeOfDayMinutes` (540 = 09:00) and `player.timeAuto` (true).
 `window.__displayControls()` exposes the effective distance, time, fog and
 far-plane values for diagnostics.
+
+## Region (.mca) upload
+
+**Upload .mca** opens a Java Edition region file from disk and builds it in the
+normal viewer. The file is read and decompressed locally in the browser; it is
+never sent to the server. The reader is `viewer/mca.js`:
+
+- reads the 32x32 Anvil region location table and up to 1024 chunk payloads;
+- supports chunk compression 1 (gzip), 2 (zlib) and 3 (uncompressed);
+- reads 26.3's palette forms (bare IDs, `{"": id}` for a simple entry in a
+  mixed palette, `{id, properties}`) as well as older
+  `{Name, Properties}` entries;
+- decodes packed block-state longs with 4-bit minimum and no long-spanning,
+  skips air, and maps palette properties to the viewer's block spec syntax
+  (for example `oak_stairs[facing=east,half=bottom,...]`);
+- uses chunk `xPos`/`zPos` and section `Y`, so negative world coordinates and
+  negative section heights work.
+
+Entities, block entities, lighting, biomes and fluid ticks are not loaded;
+blocks with block entities appear as their normal block-state model. LZ4
+region chunks (compression 4), pre-1.16 non-paletted sections and external
+`.mcc` chunk payloads are not supported.
+
+The upload replaces the commands as the build source and automatically
+teleports the player to the centre of the uploaded bounds, above its top
+surface, looking downward. **Build upload** rebuilds the same region;
+**Use commands** clears it and rebuilds the textarea contents. The status line
+shows the file name, readable chunk count and non-air block count (and skipped
+chunks/warnings when present). Regions over **1,000,000 non-air blocks** are
+rejected before building because the current viewer builds every listed block
+as visual geometry. Uploaded regions are not persisted across page reloads;
+they remain available across render-distance/time setting changes and Refresh
+SHA while the tab stays open.
+`window.__regionUploadInfo()` returns the active upload summary for
+diagnostics.
 
 ## Creative movement
 
