@@ -434,6 +434,7 @@ const worldGroup = new THREE.Group();
 scene.add(worldGroup);
 const WORLD_CHUNK_SIZE = 16;
 const worldChunks = new Map();
+const opaqueBatchPools = new Map();
 
 /* ============================= REFLECTIONS ============================= */
 
@@ -2955,6 +2956,77 @@ function dedupeCoincidentFaces() {
 
 /* ============================= FLUSH ============================= */
 
+// Vanilla batches terrain by render layer; a per-texture Mesh per 16^3 section
+// costs hundreds of draw calls on mobile. WebGL2 multi_draw lets us keep a
+// bounded BatchedMesh pool per opaque material instead: each chunk/material
+// geometry becomes one batched draw range with its own frustum bounds and
+// visibility, while the batch costs one draw call. Transparent/sorting passes
+// and custom ShaderMaterials stay on the ordinary per-mesh path.
+const OPAQUE_BATCH_MAX_GEOMETRIES = 128;
+const OPAQUE_BATCH_MAX_VERTICES = 8192;
+const OPAQUE_BATCH_MAX_INDICES = 12288;
+let opaqueBatchesCreated = 0;
+let opaqueBatchedGeometries = 0;
+
+function canBatchOpaqueMaterial(material) {
+  return !!material && material.isMeshLambertMaterial === true && !material.transparent &&
+    window.__batchOpaque !== false && renderer.extensions.has('WEBGL_multi_draw');
+}
+
+function nextBatchCapacity(value) {
+  let out = 1;
+  while (out < value) out *= 2;
+  return out;
+}
+
+function addOpaqueBatchedGeometry(material, geometry) {
+  let pools = opaqueBatchPools.get(material.uuid);
+  if (!pools) { pools = []; opaqueBatchPools.set(material.uuid, pools); }
+  const vertexCount = geometry.getAttribute('position').count;
+  const indexCount = geometry.getIndex()?.count || 0;
+  let entry = null;
+  for (let i = pools.length - 1; i >= 0; i--) {
+    const p = pools[i];
+    if (p.geomCount < p.maxGeometries && p.vertexCount + vertexCount <= p.maxVertices &&
+        p.indexCount + indexCount <= p.maxIndices) { entry = p; break; }
+  }
+  if (!entry) {
+    const maxGeometries = OPAQUE_BATCH_MAX_GEOMETRIES;
+    const maxVertices = Math.max(OPAQUE_BATCH_MAX_VERTICES, nextBatchCapacity(vertexCount));
+    const maxIndices = Math.max(OPAQUE_BATCH_MAX_INDICES, nextBatchCapacity(indexCount));
+    const batch = new THREE.BatchedMesh(maxGeometries, maxVertices, maxIndices, material);
+    batch.frustumCulled = false; // per-geometry frustum culling is enabled below
+    batch.perObjectFrustumCulled = true;
+    batch.sortObjects = false;
+    batch.name = `Opaque batch: ${material.userData?.texturePath || material.name || material.uuid}`;
+    batch.userData.isOpaqueBatch = true;
+    worldGroup.add(batch);
+    entry = { batch, material, maxGeometries, maxVertices, maxIndices, geomCount: 0, vertexCount: 0, indexCount: 0 };
+    pools.push(entry);
+    opaqueBatchesCreated++;
+  }
+  const id = entry.batch.addGeometry(geometry);
+  entry.geomCount++;
+  entry.vertexCount += vertexCount;
+  entry.indexCount += indexCount;
+  opaqueBatchedGeometries++;
+  const handle = {
+    batch: entry.batch,
+    batchGeometryId: id,
+    material,
+    userData: { chunkKey: null, batched: true },
+    get visible() { return this.batch.getVisibleAt(this.batchGeometryId); },
+    set visible(value) { this.batch.setVisibleAt(this.batchGeometryId, value); },
+  };
+  return handle;
+}
+
+function clearOpaqueBatchPools() {
+  opaqueBatchPools.clear();
+  opaqueBatchesCreated = 0;
+  opaqueBatchedGeometries = 0;
+}
+
 function flushBuckets(options = {}) {
   const {
     dedupe = true,
@@ -2970,6 +3042,7 @@ function flushBuckets(options = {}) {
 
   function emitMesh(faces, material, chunkKey = null) {
     if (!faces.length) return;
+    const batchedOpaque = canBatchOpaqueMaterial(material);
     const positions = [], normals = [], uvs = [], faceScales = [], tangents = [], bitangents = [], indices = [];
     const faceGroups = [];
     let vCount = 0;
@@ -2985,13 +3058,15 @@ function flushBuckets(options = {}) {
         bitangents.push(face.bitangent[0], face.bitangent[1], face.bitangent[2]);
       }
       indices.push(vCount, vCount + 1, vCount + 2, vCount, vCount + 2, vCount + 3);
-      faceGroups.push({
-        start: vCount,
-        center: new THREE.Vector3(
-          (c[0][0] + c[1][0] + c[2][0] + c[3][0]) / 4,
-          (c[0][1] + c[1][1] + c[2][1] + c[3][1]) / 4,
-          (c[0][2] + c[1][2] + c[2][2] + c[3][2]) / 4),
-      });
+      if (!batchedOpaque) {
+        faceGroups.push({
+          start: vCount,
+          center: new THREE.Vector3(
+            (c[0][0] + c[1][0] + c[2][0] + c[3][0]) / 4,
+            (c[0][1] + c[1][1] + c[2][1] + c[3][1]) / 4,
+            (c[0][2] + c[1][2] + c[2][2] + c[3][2]) / 4),
+        });
+      }
       vCount += 4;
     }
     if (vCount === 0) return;
@@ -3004,6 +3079,26 @@ function flushBuckets(options = {}) {
     g.setAttribute('faceBitangent', new THREE.Float32BufferAttribute(bitangents, 3));
     g.setIndex(indices);
     g.computeBoundingSphere();
+    if (batchedOpaque) {
+      let mesh = addOpaqueBatchedGeometry(material, g);
+      g.dispose();
+      meshCount++;
+      totalFaces += vCount / 4;
+      if (chunkKey !== null) {
+        let chunk = worldChunks.get(chunkKey);
+        if (!chunk) {
+          chunk = { key: chunkKey, box: new THREE.Box3(), meshes: [], occluded: false };
+          worldChunks.set(chunkKey, chunk);
+        }
+        for (const face of faces) {
+          if (face.removed) continue;
+          for (const c of face.corners) chunk.box.expandByPoint(new THREE.Vector3(c[0], c[1], c[2]));
+        }
+        chunk.meshes.push(mesh);
+        mesh.userData.chunkKey = chunkKey;
+      }
+      return;
+    }
     const mesh = new THREE.Mesh(g, material);
     mesh.userData.faceGroups = faceGroups;
     mesh.frustumCulled = true;
@@ -3135,8 +3230,10 @@ function clearWorld() {
   lazyUploadGeneration++;
   for (const c of [...worldGroup.children]) {
     worldGroup.remove(c);
-    if (c.geometry) c.geometry.dispose();
+    if (c.isBatchedMesh) c.dispose();
+    else if (c.geometry) c.geometry.dispose();
   }
+  clearOpaqueBatchPools();
   clearOcclusionCulling();
   worldChunks.clear();
   materialBuckets.clear();
@@ -8460,6 +8557,18 @@ window.__celestialState = () => ({
   moon: moonMesh ? { visible: moonMesh.visible, y: moonMesh.position.y - camera.position.y } : null,
   dayElapsed,
 });
+window.__opaqueBatchStats = () => {
+  let hidden = 0;
+  for (const child of worldGroup.children) {
+    if (!child.isBatchedMesh) continue;
+    for (let i = 0; i < child._geometryCount; i++) if (!child.getVisibleAt(i)) hidden++;
+  }
+  return {
+    batches: opaqueBatchesCreated, geometries: opaqueBatchedGeometries,
+    materials: opaqueBatchPools.size, multiDraw: renderer.extensions.has('WEBGL_multi_draw'),
+    hiddenGeometries: hidden,
+  };
+};
 window.__cameraMode = () => cameraMode;
 window.__lookEngine = lookEngine;
 window.__mouseStats = mouseStats;

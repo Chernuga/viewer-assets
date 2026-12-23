@@ -231,6 +231,51 @@ object for every in-frustum chunk every frame and caused device stutters).
 Appending `?noocc` to the viewer URL disables the occlusion-query pass for
 diagnosis; `?noocc` does not disable normal frustum culling or distance culling.
 
+### Opaque draw-call batching
+
+Vanilla Minecraft compiles a section into render-layer batches and uses GPU
+multi-draw for them; our earlier renderer created one Mesh per texture per
+section, which reached hundreds of draw calls on the reference upload. The
+opaque terrain path now uses bounded `THREE.BatchedMesh` pools, one pool series
+per opaque `MeshLambertMaterial`, with `WEBGL_multi_draw`:
+
+- each chunk/material geometry becomes one batched geometry (one draw range)
+  with its own bounding sphere and per-geometry frustum culling;
+- the whole pool costs one draw call when the extension is available, instead
+  of hundreds of per-chunk Mesh draws;
+- per-geometry visibility is wired to the existing occlusion culling
+  (`chunk.meshes` visibility handles call `BatchedMesh.setVisibleAt`), so
+  occlusion-hidden chunks still remove only their own draw ranges;
+- pools use at most 8,192 vertices / 12,288 indices / 128 geometries and
+  allocate another pool when full; oversized single geometries get a larger
+  pool. Clearing a world disposes every BatchedMesh, including its matrix
+  texture;
+- transparent/water/glass/OIT meshes and custom `ShaderMaterial` blocks stay
+  on their existing sorted per-mesh paths, which are not safe to merge;
+- if `WEBGL_multi_draw` is unavailable, or `window.__batchOpaque = false`, the
+  old per-chunk opaque meshes are used.
+
+This is the same batching role as Minecraft's render-layer section buffers; we
+still keep one material per block texture rather than a texture atlas, so a
+forest upload can contain roughly 84 materials / 138 pools even after the
+per-chunk Mesh count collapse. `window.__opaqueBatchStats()` reports pools,
+geometries, materials, hidden batched geometries and multi-draw availability.
+
+Measured on the 516,002-block reference region at the same still view with 198
+of 501 lazy sections built:
+
+```text
+before batching:  889 draw calls, 227,948 triangles, 928 geometries
+after batching:   151 draw calls, 227,244 triangles, 152 geometries
+```
+
+The batched screenshot was visually identical (same village, grass plane and
+lighting); the small triangle difference is from the lazy build stopping at
+198 sections. The opaque batched geometry contained 948 chunk/material ranges
+in 138 pools across 84 materials, with 59 ranges hidden by occlusion. The
+`?touch=1` mobile path also builds through BatchedMesh (one-chunk test: 5
+batches / 5 geometries, still rendered correctly).
+
 Flat grass/crops are modeled as crossed planes and must remain `DoubleSide`;
 a single plane is one surface and costs the same whether viewed from the front
 or back. Backface culling would make half of each plant disappear. Full solid
