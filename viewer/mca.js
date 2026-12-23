@@ -253,7 +253,7 @@ async function inflateChunk(compression, payload) {
  * @param {number} [options.regionX] region coordinate for files whose chunk
  *   NBT does not include xPos/zPos
  * @param {number} [options.regionZ]
- * @param {number} [options.maxBlocks=1000000]
+ * @param {number} [options.maxBlocks=1000000] pass Infinity to disable the guard
  * @param {(progress: object) => void} [options.onProgress]
  * @returns {Promise<{
  *   blocks: Map<string, string>, bounds: {minX:number,minY:number,minZ:number,maxX:number,maxY:number,maxZ:number},

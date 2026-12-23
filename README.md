@@ -485,13 +485,17 @@ teleports the player to the centre of the uploaded bounds, above its top
 surface, looking downward. **Build upload** rebuilds the same region;
 **Use commands** clears it and rebuilds the textarea contents. The status line
 shows the file name, readable chunk count and non-air block count (and skipped
-chunks/warnings when present). Regions over **1,000,000 non-air blocks** are
-rejected before building because the current viewer builds every listed block
-as visual geometry. Uploaded regions are not persisted across page reloads;
+chunks/warnings when present). Regions over **1,000,000 non-air blocks** stop
+at the guard with a yellow warning and a **Load anyway** button. Load anyway
+re-parses the retained file with no block cap and builds it; this can freeze or
+crash the tab because the current viewer builds every listed block as visual
+geometry. The final status appends `loaded anyway` when that path was used.
+Uploaded regions are not persisted across page reloads;
 they remain available across render-distance/time setting changes and Refresh
 SHA while the tab stays open.
 `window.__regionUploadInfo()` returns the active upload summary for
-diagnostics.
+diagnostics, and `window.__regionUploadPending()` reports a waiting large
+upload.
 
 ## Creative movement
 
