@@ -532,6 +532,8 @@ let worldBounds = null;
 let uploadedRegion = null;
 let regionUploadBusy = false;
 let pendingLargeUpload = null;
+let lazyUpload = null;
+let lazyUploadGeneration = 0;
 
 const textureCache = new Map();
 const HEIGHTMAP_STORAGE_KEY = 'voxelBuilderHeightMapsEnabled';
@@ -2953,12 +2955,18 @@ function dedupeCoincidentFaces() {
 
 /* ============================= FLUSH ============================= */
 
-function flushBuckets() {
-  const culled = dedupeCoincidentFaces();
-  if (culled > 0) console.log(`Deduplicated ${culled} coincident faces`);
+function flushBuckets(options = {}) {
+  const {
+    dedupe = true,
+    engineBatches: targetBatches = null,
+    updateOverlay = true,
+    log = true,
+  } = options;
+  const culled = dedupe ? dedupeCoincidentFaces() : 0;
+  if (culled > 0 && log) console.log(`Deduplicated ${culled} coincident faces`);
 
   let meshCount = 0, totalFaces = 0;
-  const engineBatches = { opaque: [], transparent: [] };
+  const engineBatches = targetBatches || { opaque: [], transparent: [] };
 
   function emitMesh(faces, material, chunkKey = null) {
     if (!faces.length) return;
@@ -3091,8 +3099,9 @@ function flushBuckets() {
     }
   }
   materialBuckets.clear();
-  if (blockOverlay) blockOverlay.setWorld(engineBatches);
-  console.log(`Flushed ${meshCount} transparent/opaque meshes (${totalFaces} faces)`);
+  if (blockOverlay && updateOverlay) blockOverlay.setWorld(engineBatches);
+  if (log) console.log(`Flushed ${meshCount} transparent/opaque meshes (${totalFaces} faces)`);
+  return { meshCount, totalFaces };
 }
 
 function sortTranslucentFaces() {
@@ -3120,7 +3129,11 @@ function sortTranslucentFaces() {
   }
 }
 
-function clearWorld() {  for (const c of [...worldGroup.children]) {
+function clearWorld() {
+  if (lazyUpload) lazyUpload.cancelled = true;
+  lazyUpload = null;
+  lazyUploadGeneration++;
+  for (const c of [...worldGroup.children]) {
     worldGroup.remove(c);
     if (c.geometry) c.geometry.dispose();
   }
@@ -3349,6 +3362,11 @@ function growWorldBounds(x, y, z) {
 }
 
 async function build() {
+  if (uploadedRegion && window.__mcaLazy !== false) {
+    if (lazyUpload) lazyUpload.paused = true;
+    if (lazyUpload?.buildingPromise) await lazyUpload.buildingPromise.catch(() => {});
+    return buildLazyMcaUpload();
+  }
   window.__viewerReady = false;
   clearWorld();
   errorOverlay.textContent = ''; errorOverlay.style.display = 'none';
@@ -3490,6 +3508,338 @@ async function build() {
   window.__viewerReady = true;
 }
 
+/* ============================= LAZY MCA SECTION STREAMING ============================= */
+
+const _lazyFrustum = new THREE.Frustum();
+const _lazyProjView = new THREE.Matrix4();
+const LAZY_DIRECTIONS = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+
+function lazyParsePosition(key) {
+  const parts = key.split(',');
+  return { x: Number(parts[0]), y: Number(parts[1]), z: Number(parts[2]) };
+}
+
+function lazySpecMeta(state, spec) {
+  let meta = state.specMeta.get(spec);
+  if (!meta) {
+    const [id, props, nbt] = parseBlockSpec(spec);
+    meta = { id, props, nbt, stateKey: undefined };
+    state.specMeta.set(spec, meta);
+  }
+  return meta;
+}
+
+async function makeLazyBlockInfo(state, posKey) {
+  const meta = lazySpecMeta(state, state.blocks.get(posKey));
+  if (meta.stateKey === undefined) meta.stateKey = await blockStateKey(meta.id, meta.props);
+  const pos = lazyParsePosition(posKey);
+  const entries = await getBlockModels(meta.id, meta.props, pos, meta.nbt, state.modelCache);
+  return { id: meta.id, pos, entries, properties: meta.props, nbt: meta.nbt, stateKey: meta.stateKey };
+}
+
+function lazyIsOpaqueCube(info) {
+  return !isShaderBlock(info.id) && !isTranslucentBlock(info.id) &&
+    !isCutoutBlock(info.id) && entriesAreOpaqueCube(info.entries);
+}
+
+function lazyFluidKind(info) {
+  if (!isFluidBlock(info.id) && info.properties?.waterlogged !== 'true') return null;
+  return info.id.includes('lava') ? 'lava' : 'water';
+}
+
+// Set up physics and collision for every uploaded block once. Geometry is built
+// lazily, but walking into a not-yet-meshed section must not drop the player
+// through invisible terrain.
+async function prepareLazyUploadPhysics(state) {
+  const t0 = performance.now();
+  let count = 0;
+  const collisionKinds = new Map();
+  for (const [posKey, spec] of state.blocks) {
+    const meta = lazySpecMeta(state, spec);
+    if (meta.stateKey === undefined) meta.stateKey = await blockStateKey(meta.id, meta.props);
+    physicsBlocks.set(posKey, meta.id);
+    physicsStates.set(posKey, meta.props);
+    let kind = collisionKinds.get(meta.stateKey);
+    if (kind === undefined) {
+      const boxes = meta.stateKey ? collisionStateFor(meta.stateKey) : null;
+      if (Array.isArray(boxes) && boxes.length) {
+        const normalized = normalizeCollisionBoxes(boxes);
+        const full = normalized.length === 1 &&
+          normalized[0].minX === 0 && normalized[0].minY === 0 && normalized[0].minZ === 0 &&
+          normalized[0].maxX === 1 && normalized[0].maxY === 1 && normalized[0].maxZ === 1;
+        kind = full ? 'full' : normalized;
+      } else {
+        kind = 'none';
+      }
+      collisionKinds.set(meta.stateKey, kind);
+    }
+    if (kind === 'full') collisionSolids.add(posKey);
+    else if (kind === 'none') { /* no collision entry for this state */ }
+    else if (Array.isArray(kind)) collisionPartials.set(posKey, kind);
+    if ((++count & 32767) === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    if (state.cancelled || lazyUpload !== state) return;
+  }
+  state.physicsMs = performance.now() - t0;
+}
+
+async function buildLazyUploadSection(state, sec) {
+  if (state.cancelled || lazyUpload !== state || sec.built) return null;
+  const t0 = performance.now();
+  try {
+    const curKeys = sec.blockKeys;
+    const currentSet = new Set(curKeys);
+    const infoRes = await mapWithConcurrency(curKeys, state.concurrency, async (key) => makeLazyBlockInfo(state, key));
+    if (state.cancelled || lazyUpload !== state) { materialBuckets.clear(); return null; }
+    for (const e of infoRes.errors) showError(`Failed to resolve ${e.item}: ${e.error.message}`);
+    const infos = infoRes.results.filter(Boolean);
+
+    const blockInfo = new Map();
+    const opaquePositions = new Set();
+    const fluidPositions = new Map();
+    const classify = (info) => {
+      const key = `${info.pos.x},${info.pos.y},${info.pos.z}`;
+      blockInfo.set(key, info);
+      if (lazyIsOpaqueCube(info)) opaquePositions.add(key);
+      const fluid = lazyFluidKind(info);
+      if (fluid) fluidPositions.set(key, fluid);
+    };
+    for (const info of infos) classify(info);
+
+    // collectBlockFaces culls a face against the adjacent block, including the
+    // one-block shell in a neighbouring section. Resolve that shell too so a
+    // section can be meshed correctly without waiting for its neighbours.
+    const neighborKeys = new Set();
+    for (const key of curKeys) {
+      const p = lazyParsePosition(key);
+      for (const [dx, dy, dz] of LAZY_DIRECTIONS) {
+        const nk = `${p.x + dx},${p.y + dy},${p.z + dz}`;
+        if (!currentSet.has(nk) && state.blocks.has(nk)) neighborKeys.add(nk);
+      }
+    }
+    const neighborRes = await mapWithConcurrency([...neighborKeys], state.concurrency,
+      async (key) => makeLazyBlockInfo(state, key));
+    if (state.cancelled || lazyUpload !== state) { materialBuckets.clear(); return null; }
+    for (const e of neighborRes.errors) showError(`Failed to resolve neighbour ${e.item}: ${e.error.message}`);
+    for (const info of neighborRes.results.filter(Boolean)) classify(info);
+
+    let skipped = 0;
+    const emitRes = await mapWithConcurrency(infos, state.concurrency, async (info) => {
+      const key = `${info.pos.x},${info.pos.y},${info.pos.z}`;
+      if (opaquePositions.has(key) && !blockEntityModels[info.id.replace('minecraft:', '')]) {
+        let buried = true;
+        for (const [dx, dy, dz] of LAZY_DIRECTIONS) {
+          if (!opaquePositions.has(`${info.pos.x + dx},${info.pos.y + dy},${info.pos.z + dz}`)) { buried = false; break; }
+        }
+        if (buried) { skipped++; return; }
+      }
+      await collectBlockFaces(info, opaquePositions, fluidPositions, blockInfo);
+    });
+    if (state.cancelled || lazyUpload !== state) { materialBuckets.clear(); return null; }
+    for (const e of emitRes.errors) showError(`Failed to place ${e.item.id}: ${e.error.message}`);
+
+    const stats = flushBuckets({ engineBatches: state.engineBatches, updateOverlay: false, log: false });
+    // OIT needs every opaque batch, but there is no reason to re-upload that
+    // whole depth set for batches that contain no honey/slime at all.
+    if (blockOverlay && state.engineBatches.transparent.length) blockOverlay.setWorld(state.engineBatches);
+    sec.built = true;
+    state.builtSections++;
+    state.builtBlocks += curKeys.length;
+    state.buriedOpaqueSkipped += skipped;
+    state.meshCount += stats.meshCount;
+    state.faceCount += stats.totalFaces;
+    state.builtMs += performance.now() - t0;
+    reflectionDirty = true;
+    return { skipped, ...stats };
+  } catch (err) {
+    materialBuckets.clear();
+    throw err;
+  }
+}
+
+function findLazyNextSection(state) {
+  if (state.builtSections >= state.sections.size) return null;
+  camera.updateMatrixWorld();
+  camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+  _lazyProjView.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  _lazyFrustum.setFromProjectionMatrix(_lazyProjView);
+  const playerColX = Math.floor(player.pos.x / WORLD_CHUNK_SIZE);
+  const playerColZ = Math.floor(player.pos.z / WORLD_CHUNK_SIZE);
+  let best = null, bestScore = Infinity;
+  for (const sec of state.sections.values()) {
+    if (sec.built) continue;
+    const nearPlayer = (sec.cx - playerColX) ** 2 + (sec.cz - playerColZ) ** 2 <= 1;
+    if (!nearPlayer && !_lazyFrustum.intersectsBox(sec.box)) continue;
+    const dx = sec.cx * WORLD_CHUNK_SIZE + 8 - camera.position.x;
+    const dy = sec.cy * WORLD_CHUNK_SIZE + 8 - camera.position.y;
+    const dz = sec.cz * WORLD_CHUNK_SIZE + 8 - camera.position.z;
+    const score = dx * dx + dy * dy + dz * dz;
+    if (score < bestScore) { bestScore = score; best = sec; }
+  }
+  return best;
+}
+
+function updateLazyBuildInfo(state) {
+  window.__lastBuildInfo = {
+    mode: 'mca-lazy-builder', blocks: state.totalBlocks,
+    sections: state.builtSections, totalSections: state.sections.size,
+    cachedModels: state.modelCache.size, buriedOpaqueSkipped: state.buriedOpaqueSkipped,
+    pass1Ms: null, pass2Ms: null, totalMs: Math.round(state.builtMs),
+    preloadMs: Math.round(state.physicsMs), initialMs: Math.round(state.initialMs || 0),
+    meshCount: state.meshCount, faceCount: state.faceCount,
+    complete: state.builtSections >= state.sections.size,
+  };
+}
+
+function updateLazyUploadStatus(state) {
+  if (!state || lazyUpload !== state || state.cancelled) return;
+  const total = state.sections.size;
+  const remaining = total - state.builtSections;
+  const text = remaining > 0
+    ? `${state.name} · ${state.builtSections}/${total} sections built · ${remaining} waiting for view`
+    : `${state.name} · ${state.chunks} ${state.chunks === 1 ? 'chunk' : 'chunks'} · ` +
+      `${state.nonAirBlocks.toLocaleString()} blocks · all ${total} sections loaded`;
+  setRegionStatus(text + (state.acceptedLarge ? ' · loaded anyway' : ''), 'active');
+  const status = document.getElementById('regionStatus');
+  if (status) status.title = `${state.name}: ${state.builtSections}/${total} sections built, ` +
+    `${state.builtBlocks.toLocaleString()}/${state.totalBlocks.toLocaleString()} blocks; ` +
+    `${state.buriedOpaqueSkipped.toLocaleString()} buried opaque blocks skipped; build ${Math.round(state.builtMs)} ms`;
+}
+
+async function pauseLazyUploadForSwap() {
+  const state = lazyUpload;
+  if (!state) return;
+  state.paused = true;
+  if (state.buildingPromise) await state.buildingPromise.catch(() => {});
+}
+
+function queueLazyUploadWork() {
+  const state = lazyUpload;
+  if (!state || state.cancelled || state.paused || state.building || state.scheduled ||
+      state.builtSections >= state.sections.size) return;
+  const now = performance.now();
+  if (now - (state.lastLazySearch || 0) < 120) return;
+  state.lastLazySearch = now;
+  if (!findLazyNextSection(state)) return;
+  state.scheduled = true;
+  const start = async () => {
+    state.scheduled = false;
+    if (lazyUpload !== state || state.cancelled || state.paused || state.building) return;
+    const sec = findLazyNextSection(state);
+    if (!sec) return;
+    state.building = true;
+    state.buildingPromise = new Promise((resolve) => { state.buildingResolve = resolve; });
+    try {
+      const result = await buildLazyUploadSection(state, sec);
+      if (result) { updateLazyBuildInfo(state); updateLazyUploadStatus(state); }
+    } catch (err) {
+      console.error('Lazy MCA section failed:', err);
+      showError(`Lazy MCA section failed: ${err?.message || err}`);
+    } finally {
+      state.building = false;
+      state.buildingPromise = null;
+      const resolve = state.buildingResolve; state.buildingResolve = null;
+      if (resolve) resolve();
+    }
+  };
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(() => { start(); }, { timeout: 220 });
+  } else {
+    setTimeout(() => { start(); }, 16);
+  }
+}
+
+async function buildLazyMcaUpload() {
+  window.__viewerReady = false;
+  if (lazyUpload) lazyUpload.cancelled = true;
+  lazyUpload = null;
+  lazyUploadGeneration++;
+  clearWorld();
+  errorOverlay.textContent = ''; errorOverlay.style.display = 'none';
+  await loadColormaps();
+  tintColorCache.clear();
+  await loadBlockProperties();
+
+  const blocks = uploadedRegion.blocks;
+  const stats = uploadedRegion.stats;
+  const bounds = { ...uploadedRegion.bounds };
+  worldBounds = bounds;
+  const state = {
+    name: uploadedRegion.name, blocks, stats, generation: lazyUploadGeneration,
+    acceptedLarge: !!uploadedRegion.acceptedLarge,
+    totalBlocks: blocks.size, nonAirBlocks: stats.nonAirBlocks, chunks: stats.chunksRead,
+    sections: new Map(), specMeta: new Map(), modelCache: new Map(),
+    engineBatches: { opaque: [], transparent: [] },
+    builtSections: 0, builtBlocks: 0, buriedOpaqueSkipped: 0, meshCount: 0, faceCount: 0,
+    builtMs: 0, physicsMs: 0, initialMs: 0, concurrency: Math.max(1, CONFIG.render.concurrency || 12),
+    building: false, buildingPromise: null, scheduled: false, paused: true, cancelled: false,
+  };
+  lazyUpload = state;
+  if (blockOverlay) blockOverlay.setWorld(state.engineBatches);
+
+  for (const key of blocks.keys()) {
+    const p = lazyParsePosition(key);
+    const cx = Math.floor(p.x / WORLD_CHUNK_SIZE);
+    const cy = Math.floor(p.y / WORLD_CHUNK_SIZE);
+    const cz = Math.floor(p.z / WORLD_CHUNK_SIZE);
+    const sectionKey = `${cx},${cy},${cz}`;
+    let sec = state.sections.get(sectionKey);
+    if (!sec) {
+      sec = {
+        key: sectionKey, cx, cy, cz, blockKeys: [], built: false,
+        box: new THREE.Box3(
+          new THREE.Vector3(cx * WORLD_CHUNK_SIZE, cy * WORLD_CHUNK_SIZE, cz * WORLD_CHUNK_SIZE),
+          new THREE.Vector3((cx + 1) * WORLD_CHUNK_SIZE, (cy + 1) * WORLD_CHUNK_SIZE, (cz + 1) * WORLD_CHUNK_SIZE)),
+      };
+      state.sections.set(sectionKey, sec);
+    }
+    sec.blockKeys.push(key);
+  }
+
+  await prepareLazyUploadPhysics(state);
+  if (lazyUpload !== state || state.cancelled) return state;
+
+  const initialStart = performance.now();
+  const centerColX = Math.floor(((bounds.minX + bounds.maxX) * 0.5) / WORLD_CHUNK_SIZE);
+  const centerColZ = Math.floor(((bounds.minZ + bounds.maxZ) * 0.5) / WORLD_CHUNK_SIZE);
+  let initial = [];
+  for (const sec of state.sections.values()) {
+    const colDist = (sec.cx - centerColX) ** 2 + (sec.cz - centerColZ) ** 2;
+    if (colDist <= 2) initial.push(sec);
+  }
+  if (!initial.length) {
+    let nearest = null, nearestDist = Infinity;
+    for (const sec of state.sections.values()) {
+      const d = (sec.cx - centerColX) ** 2 + (sec.cz - centerColZ) ** 2;
+      if (d < nearestDist) { nearestDist = d; nearest = sec; }
+    }
+    if (nearest) initial = [nearest];
+  }
+  const initialCenterX = centerColX * WORLD_CHUNK_SIZE + 8;
+  const initialCenterZ = centerColZ * WORLD_CHUNK_SIZE + 8;
+  initial.sort((a, b) => {
+    const da = (a.cx * WORLD_CHUNK_SIZE + 8 - initialCenterX) ** 2 +
+      (a.cz * WORLD_CHUNK_SIZE + 8 - initialCenterZ) ** 2 + (a.cy * WORLD_CHUNK_SIZE + 8) ** 2;
+    const db = (b.cx * WORLD_CHUNK_SIZE + 8 - initialCenterX) ** 2 +
+      (b.cz * WORLD_CHUNK_SIZE + 8 - initialCenterZ) ** 2 + (b.cy * WORLD_CHUNK_SIZE + 8) ** 2;
+    return da - db;
+  });
+  for (const sec of initial) {
+    await buildLazyUploadSection(state, sec);
+    if (lazyUpload !== state || state.cancelled) return state;
+  }
+  state.initialMs = performance.now() - initialStart;
+  state.paused = false;
+  reflectionDirty = true;
+  rebuildHitboxDebug();
+  updatePlayerHitbox();
+  updatePlayerSpawnFromWorld();
+  unstuckPlayer();
+  window.__viewerReady = true;
+  updateLazyBuildInfo(state);
+  updateLazyUploadStatus(state);
+  return state;
+}
+
 /* ============================= MCA REGION UPLOAD ============================= */
 
 function formatFileSize(bytes) {
@@ -3534,7 +3884,8 @@ async function parseAndBuildRegionUpload({ name, size, buffer, regionX, regionZ,
     },
   });
   if (result.warnings.length) console.warn(`MCA ${name}:`, result.warnings);
-  uploadedRegion = { name, blocks: result.blocks, bounds: result.bounds, stats: result };
+  await pauseLazyUploadForSwap();
+  uploadedRegion = { name, blocks: result.blocks, bounds: result.bounds, stats: result, acceptedLarge };
   setRegionStatus(`Building ${name}: ${result.nonAirBlocks.toLocaleString()} blocks...`);
   updateRegionUploadUi();
   await build();
@@ -3543,14 +3894,18 @@ async function parseAndBuildRegionUpload({ name, size, buffer, regionX, regionZ,
   respawnPlayer();
   player.yaw = 0;
   player.pitch = -0.62;
-  const countText = `${result.chunksRead} ${result.chunksRead === 1 ? 'chunk' : 'chunks'} · ` +
-    `${result.nonAirBlocks.toLocaleString()} blocks` +
-    (acceptedLarge ? ' · loaded anyway' : '');
-  setRegionStatus(`${name} · ${countText}` +
-    (result.chunksSkipped ? ` · ${result.chunksSkipped} skipped` : ''), 'active');
-  const status = document.getElementById('regionStatus');
-  if (status) status.title = `${name}: ${countText}` +
-    (result.warnings.length ? `\n${result.warnings.slice(0, 5).join('\n')}` : '');
+  if (lazyUpload && lazyUpload.name === name) {
+    updateLazyUploadStatus(lazyUpload);
+  } else {
+    const countText = `${result.chunksRead} ${result.chunksRead === 1 ? 'chunk' : 'chunks'} · ` +
+      `${result.nonAirBlocks.toLocaleString()} blocks` +
+      (acceptedLarge ? ' · loaded anyway' : '');
+    setRegionStatus(`${name} · ${countText}` +
+      (result.chunksSkipped ? ` · ${result.chunksSkipped} skipped` : ''), 'active');
+    const status = document.getElementById('regionStatus');
+    if (status) status.title = `${name}: ${countText}` +
+      (result.warnings.length ? `\n${result.warnings.slice(0, 5).join('\n')}` : '');
+  }
   return result;
 }
 
@@ -3614,6 +3969,7 @@ async function loadPendingRegionAnyway() {
 
 async function clearUploadedRegion() {
   if (regionUploadBusy || (!uploadedRegion && !pendingLargeUpload)) return;
+  await pauseLazyUploadForSwap();
   pendingLargeUpload = null;
   uploadedRegion = null;
   setRegionStatus('');
@@ -7226,7 +7582,15 @@ function updateOcclusionCulling() {
     return;
   }
   occStableView = true;
-  if (occQueries.size !== worldChunks.size) resetOcclusionView();
+  if (occQueries.size !== worldChunks.size) {
+    // New lazy sections may have been appended after the frame that was just
+    // rendered. Do not query against that stale depth buffer: show everything
+    // for this frame, then begin with a fresh depth buffer next frame.
+    resetOcclusionView();
+    window.__occlusionStats = { chunks: worldChunks.size, hidden: 0, queries: 0,
+      pending: 0, needs: occNeedsCount, stable: true };
+    return;
+  }
   if (occPendingCount === 0 && occNeedsCount === 0) {
     window.__occlusionStats = { chunks: worldChunks.size, hidden: occHiddenCount, queries: 0,
       pending: 0, needs: 0, stable: true };
@@ -7359,6 +7723,7 @@ function animate() {
   renderer.resetState();
   renderer.render(scene, camera);
   updateOcclusionCulling();
+  queueLazyUploadWork();
   if (blockOverlay) {
     // The overlay's opaque depth prepass + three OIT/composite passes are
     // wasted when no honey/slime batch intersects the camera frustum. Hide
@@ -7406,6 +7771,7 @@ function animate() {
 /* ============================= SHA REFRESH ============================= */
 
 async function forceRefreshSha() {
+  await pauseLazyUploadForSwap();
   localStorage.removeItem(SHA_KEY);
   textureCache.clear(); surfaceMapCache.clear(); surfaceMapPending.clear();
   modelCache.clear(); modelPending.clear();
@@ -8077,16 +8443,26 @@ window.__displayControls = () => ({
   skyFogPalette: !!skyHorizonPalette,
   fog: scene.fog ? { color: scene.fog.color.getHexString(), near: scene.fog.near, far: scene.fog.far } : null,
 });
-window.__regionUploadInfo = () => uploadedRegion ? {
-  name: uploadedRegion.name, bounds: { ...uploadedRegion.bounds },
-  chunks: uploadedRegion.stats.chunksRead, chunksSkipped: uploadedRegion.stats.chunksSkipped,
-  sections: uploadedRegion.stats.sections, blocks: uploadedRegion.stats.nonAirBlocks,
-  warnings: uploadedRegion.stats.warnings.length, busy: regionUploadBusy,
-} : null;
+window.__regionUploadInfo = () => {
+  if (!uploadedRegion) return null;
+  const l = lazyUpload && lazyUpload.name === uploadedRegion.name ? lazyUpload : null;
+  return {
+    name: uploadedRegion.name, bounds: { ...uploadedRegion.bounds },
+    chunks: uploadedRegion.stats.chunksRead, chunksSkipped: uploadedRegion.stats.chunksSkipped,
+    sections: uploadedRegion.stats.sections, blocks: uploadedRegion.stats.nonAirBlocks,
+    warnings: uploadedRegion.stats.warnings.length, busy: regionUploadBusy,
+    lazy: !!l, builtSections: l ? l.builtSections : null,
+    totalSections: l ? l.sections.size : null,
+    waitingSections: l ? l.sections.size - l.builtSections : null,
+    building: l ? !!l.building : false,
+  };
+};
 window.__regionUploadPending = () => pendingLargeUpload ? {
   name: pendingLargeUpload.name, size: pendingLargeUpload.size,
   limit: getRegionBlockLimit(),
 } : null;
+window.__occludedChunkKeys = () => [...occQueries]
+  .filter(([, rec]) => rec.occluded).map(([key]) => key);
 window.__cameraMode = () => cameraMode;
 window.__lookEngine = lookEngine;
 window.__mouseStats = mouseStats;

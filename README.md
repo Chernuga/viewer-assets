@@ -217,6 +217,10 @@ The pass is intentionally kept off the hot camera-motion path:
   frames instead of submitting a full-world burst in one frame;
 - a stable, fully resolved view submits zero queries per frame, so ordinary
   idle rendering has no occlusion-query overhead;
+- when lazy streaming adds sections and the chunk count changes, visibility is
+  reset and the query pass waits one frame for a fresh depth buffer; issuing
+  queries in the same frame would test newly visible geometry against a depth
+  buffer that did not contain it;
 - pending queries are deleted on movement/renderer state changes, and query
   objects are released after their results are read.
 
@@ -522,11 +526,46 @@ layout:
 
 This is not a greedy mesher or a full chunk-tile rework: `blockInfo`, physics
 maps and collision entries remain per block for now. The command textarea
-builder is unchanged. `window.__lastBuildInfo()` reports the active builder
+builder is unchanged. `window.__lastBuildInfo` reports the active builder
 mode, section count, cached-model count, buried-block skip count and timings.
-On the reference 26.3 region (516,002 non-air blocks, 501 built sections), the
-first upload took about 14.2 s including parsing, with 11.9 s in the build
-pass; 252,779 buried opaque blocks were skipped.
+Before on-demand streaming, an eager section-builder upload of the reference
+26.3 region (516,002 non-air blocks, 501 built sections) took about 14.2 s
+including parsing, with 11.9 s in the build pass; 252,779 buried opaque blocks
+were skipped.
+
+### On-demand section streaming
+
+MCA uploads now finish the initial build after only a small working set:
+
+- parsing/grouping and physics/collision precomputation still cover the whole
+  uploaded region (so the player cannot fall through an unmeshed area);
+- only sections in a 3x3 chunk-column footprint around the bounds centre are
+  built before the viewer becomes ready;
+- the status line shows `built / total sections` and `waiting for view`; the
+  remaining sections stay unbuilt, with no geometry or GPU buffers allocated;
+- once per idle callback, the scheduler picks the nearest unbuilt section that
+  either intersects the current camera frustum or is in the player's immediate
+  chunk column. Rotate or move toward new terrain and those sections start
+  loading; sections already behind the camera do not consume build work;
+- each section resolves its one-block neighbour shell from the uploaded block
+  data, so boundary faces are culled correctly even before neighbouring
+  sections have meshes;
+- the normal render-distance far plane/frustum limits what can become visible
+  and therefore what lazy loading requests. On a phone, set a manual render
+  distance to bound the working set;
+- newly appended sections reset occlusion visibility and wait one frame for a
+  fresh depth buffer before querying, avoiding false hiding of new geometry.
+
+`Build upload` discards the lazy state and starts from the initial footprint;
+`Use commands` waits for an in-flight section build and switches back to the
+textarea builder. The previous full-build path remains available as a
+diagnostic by setting `window.__mcaLazy = false` before uploading.
+`window.__regionUploadInfo()` now includes `lazy`, `builtSections`,
+`totalSections`, `waitingSections` and `building`; `window.__lastBuildInfo`
+reports `mode: mca-lazy-builder`. On the reference 516,002-block region the
+initial upload returned in about 2.5-2.8 s including MCA parsing, with 9 of
+501 sections built. Loading the 516k-block upload fully took about 14 s before
+this change.
 
 ## Creative movement
 
