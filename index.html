@@ -7254,7 +7254,12 @@ function updateCelestialBodies(delta) {
     sunMesh.position.set(camera.position.x + sunX, camera.position.y + sunY, camera.position.z);
     sunMesh.scale.setScalar(sunDistanceScale);
     orientCelestial(sunMesh, angle);
-    sunMesh.visible = true;
+    // Below-horizon celestial quads sit under the terrain. If a lazy section
+    // is not meshed yet, or an uploaded region ends, that underside is visible
+    // through the gap and the sun/moon appears to glow "through" the blocks.
+    // Like the reflection probe, only draw bodies whose centre is above the
+    // camera horizon.
+    sunMesh.visible = sunMesh.position.y > camera.position.y + 0.01;
   }
   if (moonMesh) {
     const moonAngle = angle + Math.PI;
@@ -7263,7 +7268,7 @@ function updateCelestialBodies(delta) {
     moonMesh.position.set(camera.position.x + moonX, camera.position.y + moonY, camera.position.z);
     moonMesh.scale.setScalar(moonDistanceScale);
     orientCelestial(moonMesh, moonAngle);
-    moonMesh.visible = true;
+    moonMesh.visible = moonMesh.position.y > camera.position.y + 0.01;
     const dayCount = Math.floor(dayElapsed / CONFIG.dayCycle.cycleSeconds);
     const phaseIndex = ((CONFIG.moon.startingPhase + dayCount) % CONFIG.moon.phaseFiles.length + CONFIG.moon.phaseFiles.length) % CONFIG.moon.phaseFiles.length;
     if (phaseIndex !== currentMoonPhaseIndex && moonTextures[phaseIndex]) {
@@ -8463,6 +8468,11 @@ window.__regionUploadPending = () => pendingLargeUpload ? {
 } : null;
 window.__occludedChunkKeys = () => [...occQueries]
   .filter(([, rec]) => rec.occluded).map(([key]) => key);
+window.__celestialState = () => ({
+  sun: sunMesh ? { visible: sunMesh.visible, y: sunMesh.position.y - camera.position.y } : null,
+  moon: moonMesh ? { visible: moonMesh.visible, y: moonMesh.position.y - camera.position.y } : null,
+  dayElapsed,
+});
 window.__cameraMode = () => cameraMode;
 window.__lookEngine = lookEngine;
 window.__mouseStats = mouseStats;

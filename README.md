@@ -674,12 +674,16 @@ The celestial quads use the vanilla 32x textures with nearest filtering. Their
 alpha is derived from the texture luminance with a black cutout threshold, so
 the moon phases stay opaque instead of letting dark maria turn translucent.
 They are positioned in a world-space circle around the camera (so they stay at
-infinity as you move) and are always visible; depth testing still lets terrain
-occlude them. Additive blending with a luminance alpha removes the black
+infinity as you move); depth testing still lets terrain occlude them. A real
+sky body is drawn only while its centre is above the camera horizon, matching
+the reflection probe and vanilla behaviour. Without that check the
+below-horizon sun/moon sits under the world and becomes visible through lazy
+MCA sections that have not been meshed yet (or through a region's outer
+edge), which made the moon look like it was glowing through solid blocks.
+Additive blending with a luminance alpha removes the black
 texture background without a dark square or edge halo. The sun and moon are
 opposite each other; the moon advances through the eight vanilla phase
-textures once per day. In the reflection probe they are hidden whenever their
-center is below the camera horizon; the real sky still draws them normally.
+textures once per day.
 With **Time: Manual**, the clock, sky texture states, sun/moon and lighting all
 hold at the slider's time; **Time: Auto** advances them from that position.
 The celestial quads and sky dome are scaled to stay inside a manual render
