@@ -497,6 +497,32 @@ SHA while the tab stays open.
 diagnostics, and `window.__regionUploadPending()` reports a waiting large
 upload.
 
+### Section-aware MCA builder
+
+MCA uploads now use a section-ordered build path instead of resolving every
+block independently. The renderer already emits separate meshes per 16x16x16
+section and material; this path makes the upload construction match that
+layout:
+
+- blocks are bucketed by their 16x16x16 section before Pass 2;
+- resolved render models are cached per block state (and per selected variant
+  for the small set of position-randomised blockstates);
+- canonical collision-state lookups are cached per state;
+- fully enclosed opaque cubes in a section are skipped during face emission.
+  They cannot contribute a visible face; collision registration and physics
+  block/state entries are still created, so walking and digging are unchanged.
+  States with block-entity extra geometry are never skipped.
+- material buckets still feed the existing per-material chunk mesh emitter, so
+  frustum culling, occlusion queries and transparency behave as before.
+
+This is not a greedy mesher or a full chunk-tile rework: `blockInfo`, physics
+maps and collision entries remain per block for now. The command textarea
+builder is unchanged. `window.__lastBuildInfo()` reports the active builder
+mode, section count, cached-model count, buried-block skip count and timings.
+On the reference 26.3 region (516,002 non-air blocks, 501 built sections), the
+first upload took about 14.2 s including parsing, with 11.9 s in the build
+pass; 252,779 buried opaque blocks were skipped.
+
 ## Creative movement
 
 The viewer opens in creative first-person mode by default (the last mode is

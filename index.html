@@ -3199,19 +3199,38 @@ function movingPistonMovedState(nbt) {
   return [id.toLowerCase(), props];
 }
 
-async function getBlockModels(blockId, properties, pos, nbt = null) {
+function stateModelCacheKey(blockId, properties) {
+  let key = blockId;
+  if (properties) {
+    const keys = Object.keys(properties);
+    if (keys.length) key += '[' + keys.sort().map((k) => `${k}=${properties[k]}`).join(',') + ']';
+  }
+  return key;
+}
+
+const blockstatePositionalVariants = new WeakMap();
+
+async function getBlockModels(blockId, properties, pos, nbt = null, modelCache = null) {
   if (blockId === 'moving_piston') {
     const moved = movingPistonMovedState(nbt);
-    if (moved) return getBlockModels(moved[0], moved[1], pos);
+    if (moved) return getBlockModels(moved[0], moved[1], pos, null, modelCache);
     return getBlockModels('piston_head', {
       facing: properties?.facing || 'north',
       type: properties?.type || 'normal',
-    }, pos);
+    }, pos, null, modelCache);
   }
+  const baseCacheKey = modelCache && !nbt ? stateModelCacheKey(blockId, properties) : null;
+  if (baseCacheKey && modelCache.has(baseCacheKey)) return modelCache.get(baseCacheKey);
   const stateData = await loadBlockstate(blockId);
   const defaults = getDefaultProperties(stateData, blockId.replace('minecraft:', ''));
   const filledProps = { ...defaults, ...properties };
   const modelApps = [];
+  let positionalVariants = blockstatePositionalVariants.get(stateData);
+  if (positionalVariants === undefined) {
+    positionalVariants = !!(stateData.variants && Object.values(stateData.variants).some(
+      (variant) => Array.isArray(variant) && variant.length > 1));
+    blockstatePositionalVariants.set(stateData, positionalVariants);
+  }
 
   if (stateData.variants) {
     let best = null, bestScore = -1;
@@ -3249,6 +3268,10 @@ async function getBlockModels(blockId, properties, pos, nbt = null) {
     }
   }
 
+  const appsCacheKey = modelCache && !nbt ? baseCacheKey + '|' + modelApps.map(
+    (app) => `${app.model},${app.x},${app.y},${app.uvlock ? 1 : 0}`).join(';') : null;
+  if (appsCacheKey && modelCache.has(appsCacheKey)) return modelCache.get(appsCacheKey);
+
   const result = [];
   for (const app of modelApps) {
     let data = await loadModel(app.model);
@@ -3266,6 +3289,12 @@ async function getBlockModels(blockId, properties, pos, nbt = null) {
   if (!result.length && blockProperties[shaderId]?.shader === 'end_portal') {
     const data = await loadModel('block/cube_all');
     if (data) result.push({ data, x: 0, y: 0, uvlock: false });
+  }
+  if (modelCache && !nbt) {
+    // Deterministic states can return before the variant scan next time. A
+    // variant array depends on the block position, so those results are kept
+    // per selected model-app signature instead.
+    modelCache.set(positionalVariants ? appsCacheKey : baseCacheKey, result);
   }
   return result;
 }
@@ -3365,13 +3394,25 @@ async function build() {
   const blockInfo = new Map();
   const opaquePositions = new Set();
   const fluidPositions = new Map();
+  const uploadModelCache = uploadedRegion ? new Map() : null;
+  const uploadStateKeyCache = uploadedRegion ? new Map() : null;
 
   const { errors: resolveErrors } = await mapWithConcurrency(entries, concurrency, async ([key, spec]) => {
     const [id, props, nbt] = parseBlockSpec(spec);
     const [xStr, yStr, zStr] = key.split(',');
     const pos = { x: parseInt(xStr, 10), y: parseInt(yStr, 10), z: parseInt(zStr, 10) };
-    const modelEntries = await getBlockModels(id, props, pos, nbt);
-    const stateKey = await blockStateKey(id, props);
+    const modelEntries = await getBlockModels(id, props, pos, nbt, uploadModelCache);
+    let stateKey;
+    if (uploadStateKeyCache) {
+      const stateCacheKey = stateModelCacheKey(id, props);
+      stateKey = uploadStateKeyCache.get(stateCacheKey);
+      if (stateKey === undefined) {
+        stateKey = await blockStateKey(id, props);
+        uploadStateKeyCache.set(stateCacheKey, stateKey);
+      }
+    } else {
+      stateKey = await blockStateKey(id, props);
+    }
     blockInfo.set(key, { id, pos, entries: modelEntries, properties: props, nbt, stateKey });
     physicsBlocks.set(key, id);
     physicsStates.set(key, props);
@@ -3386,14 +3427,50 @@ async function build() {
   for (const e of resolveErrors) showError(`Failed to resolve: ${e.error.message}`);
   console.log(`Pass 1 (resolve): ${blockInfo.size}/${entries.length} blocks in ${(t1 - t0).toFixed(0)} ms`);
 
-  /* ---- pass 2: emit geometry in parallel ---- */
+  /* ---- pass 2: section-ordered geometry emission ---- */
   const infos = Array.from(blockInfo.values());
-  const { errors: emitErrors } = await mapWithConcurrency(infos, concurrency, async (info) => {
+  let emitInfos = infos;
+  const uploadChunkSections = new Map();
+  if (uploadedRegion) {
+    // MCA uploads are already naturally grouped by 16^3 sections. Keep that
+    // grouping for the build pass and remember how many sections exist so
+    // diagnostics can distinguish this path from the generic command builder.
+    for (const info of infos) {
+      const sectionKey = `${Math.floor(info.pos.x / WORLD_CHUNK_SIZE)},` +
+        `${Math.floor(info.pos.y / WORLD_CHUNK_SIZE)},${Math.floor(info.pos.z / WORLD_CHUNK_SIZE)}`;
+      let list = uploadChunkSections.get(sectionKey);
+      if (!list) uploadChunkSections.set(sectionKey, list = []);
+      list.push(info);
+    }
+    emitInfos = [];
+    for (const list of uploadChunkSections.values()) for (const info of list) emitInfos.push(info);
+    console.log(`Chunk builder: ${uploadChunkSections.size} sections, ${uploadModelCache.size} cached models`);
+  }
+  let buriedOpaqueSkipped = 0;
+  const { errors: emitErrors } = await mapWithConcurrency(emitInfos, concurrency, async (info) => {
+    if (uploadedRegion && opaquePositions.has(`${info.pos.x},${info.pos.y},${info.pos.z}`)) {
+      const cleanId = info.id.replace('minecraft:', '');
+      if (!blockEntityModels[cleanId]) {
+        const { x, y, z } = info.pos;
+        let buried = true;
+        for (const [dx, dy, dz] of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]) {
+          if (!opaquePositions.has(`${x + dx},${y + dy},${z + dz}`)) { buried = false; break; }
+        }
+        if (buried) {
+          // Fully enclosed opaque cubes emit no faces, but still contribute
+          // collision when the player digs into or walks over the section.
+          registerBlockCollision(info);
+          buriedOpaqueSkipped++;
+          return;
+        }
+      }
+    }
     await collectBlockFaces(info, opaquePositions, fluidPositions, blockInfo);
   });
   const t2 = performance.now();
   for (const e of emitErrors) showError(`Failed to place ${e.item.id}: ${e.error.message}`);
-  console.log(`Pass 2 (emit): ${infos.length} blocks in ${(t2 - t1).toFixed(0)} ms`);
+  console.log(`Pass 2 (emit): ${infos.length} blocks in ${(t2 - t1).toFixed(0)} ms` +
+    (uploadedRegion ? `; skipped ${buriedOpaqueSkipped} fully buried opaque blocks` : ''));
 
   flushBuckets();
   reflectionDirty = true;
@@ -3403,6 +3480,13 @@ async function build() {
   unstuckPlayer();
   const t3 = performance.now();
   console.log(`Build complete: ${placementMap.size} blocks in ${(t3 - t0).toFixed(0)} ms total`);
+  window.__lastBuildInfo = {
+    mode: uploadedRegion ? 'mca-section-builder' : 'command-builder',
+    blocks: placementMap.size, sections: uploadedRegion ? uploadChunkSections.size : null,
+    cachedModels: uploadModelCache ? uploadModelCache.size : null,
+    buriedOpaqueSkipped: uploadedRegion ? buriedOpaqueSkipped : 0,
+    pass1Ms: t1 - t0, pass2Ms: t2 - t1, totalMs: t3 - t0,
+  };
   window.__viewerReady = true;
 }
 
