@@ -591,8 +591,11 @@ were skipped.
 
 MCA uploads now finish the initial build after only a small working set:
 
-- parsing/grouping and physics/collision precomputation still cover the whole
-  uploaded region (so the player cannot fall through an unmeshed area);
+- region NBT parsing/grouping still covers the whole uploaded region; physics
+  and collision are now lazy: they are built per section with geometry, plus
+  collision-only metadata for the player's current 3x3 chunk columns. Startup
+  waits only for the player's own column; the surrounding collision coverage is
+  filled on idle callbacks and follows the player column;
 - the upload spawn position and downward look angle are applied first, then
   only the nine nearest sections that actually intersect that camera frustum
   are built before the viewer becomes ready;
@@ -611,6 +614,9 @@ MCA uploads now finish the initial build after only a small working set:
   distance to bound the working set;
 - newly appended sections reset occlusion visibility and wait one frame for a
   fresh depth buffer before querying, avoiding false hiding of new geometry.
+- collision coverage is independent of visibility: nearby collision columns are
+  prepared even when geometry is outside the frustum, so walking backward does
+  not drop the player through invisible terrain.
 
 `Build upload` discards the lazy state and starts from the initial footprint;
 `Use commands` waits for an in-flight section build and switches back to the
@@ -618,10 +624,22 @@ textarea builder. The previous full-build path remains available as a
 diagnostic by setting `window.__mcaLazy = false` before uploading.
 `window.__regionUploadInfo()` now includes `lazy`, `builtSections`,
 `totalSections`, `waitingSections` and `building`; `window.__lastBuildInfo`
-reports `mode: mca-lazy-builder`. On the reference 516,002-block region the
-initial upload returned in about 2.5-2.8 s including MCA parsing, with 9 of
-501 sections built. Loading the 516k-block upload fully took about 14 s before
-this change.
+reports `mode: mca-lazy-builder`, `parseMs`, `collisionMs`,
+`collisionSections`, `totalMs` and section counts. On the reference
+516,002-block region the initial upload returned in about 2.1-2.8 s including
+MCA parsing, with 9 of 501 sections built.
+
+Profiling the larger r.-5.0.mca (2,770,298 non-air blocks, 777 sections) after a
+fresh reload showed the old eager physics pass dominating: 9.5 s collision
+preload plus 3.2 s parsing and 2.6 s geometry before the first frame (17.3 s
+total to ready). After building collision per used section, only the player's
+own column is built synchronously: first-ready time fell to 5.7 s, of which
+3.3 s is still the full-region MCA parse and 0.27 s is collision (0.38 s
+initial geometry for ten visible sections). The surrounding 3x3 collision
+coverage and remaining visible sections continue on idle callbacks (after 3 s:
+68 built sections and 143 collision-covered sections). The remaining
+region-reading cost is the next optimization target; only geometry and
+collision are lazy today.
 
 ## Creative movement
 

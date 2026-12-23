@@ -3462,6 +3462,7 @@ async function build() {
   if (uploadedRegion && window.__mcaLazy !== false) {
     if (lazyUpload) lazyUpload.paused = true;
     if (lazyUpload?.buildingPromise) await lazyUpload.buildingPromise.catch(() => {});
+    if (lazyUpload?.collisionPromise) await lazyUpload.collisionPromise.catch(() => {});
     return buildLazyMcaUpload();
   }
   window.__viewerReady = false;
@@ -3644,43 +3645,90 @@ function lazyFluidKind(info) {
   return info.id.includes('lava') ? 'lava' : 'water';
 }
 
-// Set up physics and collision for every uploaded block once. Geometry is built
-// lazily, but walking into a not-yet-meshed section must not drop the player
-// through invisible terrain.
-async function prepareLazyUploadPhysics(state) {
+// Physics/collision metadata is needed only around the player. It is built per
+// 16^3 section in the same idle work as geometry and for the 3x3 columns the
+// player is standing in; we no longer walk every uploaded block at startup.
+function lazyCollisionKind(state, stateKey) {
+  let kind = state.collisionKinds.get(stateKey);
+  if (kind !== undefined) return kind;
+  const boxes = stateKey ? collisionStateFor(stateKey) : null;
+  if (Array.isArray(boxes) && boxes.length) {
+    const normalized = normalizeCollisionBoxes(boxes);
+    const full = normalized.length === 1 &&
+      normalized[0].minX === 0 && normalized[0].minY === 0 && normalized[0].minZ === 0 &&
+      normalized[0].maxX === 1 && normalized[0].maxY === 1 && normalized[0].maxZ === 1;
+    kind = full ? 'full' : normalized;
+  } else {
+    kind = 'none';
+  }
+  state.collisionKinds.set(stateKey, kind);
+  return kind;
+}
+
+async function ensureLazyCollisionSection(state, sec) {
+  if (sec.collisionBuilt) return;
   const t0 = performance.now();
   let count = 0;
-  const collisionKinds = new Map();
-  for (const [posKey, spec] of state.blocks) {
-    const meta = lazySpecMeta(state, spec);
+  for (const key of sec.blockKeys) {
+    const meta = lazySpecMeta(state, state.blocks.get(key));
     if (meta.stateKey === undefined) meta.stateKey = await blockStateKey(meta.id, meta.props);
-    physicsBlocks.set(posKey, meta.id);
-    physicsStates.set(posKey, meta.props);
-    let kind = collisionKinds.get(meta.stateKey);
-    if (kind === undefined) {
-      const boxes = meta.stateKey ? collisionStateFor(meta.stateKey) : null;
-      if (Array.isArray(boxes) && boxes.length) {
-        const normalized = normalizeCollisionBoxes(boxes);
-        const full = normalized.length === 1 &&
-          normalized[0].minX === 0 && normalized[0].minY === 0 && normalized[0].minZ === 0 &&
-          normalized[0].maxX === 1 && normalized[0].maxY === 1 && normalized[0].maxZ === 1;
-        kind = full ? 'full' : normalized;
-      } else {
-        kind = 'none';
-      }
-      collisionKinds.set(meta.stateKey, kind);
-    }
-    if (kind === 'full') collisionSolids.add(posKey);
-    else if (kind === 'none') { /* no collision entry for this state */ }
-    else if (Array.isArray(kind)) collisionPartials.set(posKey, kind);
-    if ((++count & 32767) === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    physicsBlocks.set(key, meta.id);
+    physicsStates.set(key, meta.props);
+    const kind = lazyCollisionKind(state, meta.stateKey);
+    if (kind === 'full') collisionSolids.add(key);
+    else if (Array.isArray(kind)) collisionPartials.set(key, kind);
+    if ((++count & 4095) === 0) await new Promise((resolve) => setTimeout(resolve, 0));
     if (state.cancelled || lazyUpload !== state) return;
   }
-  state.physicsMs = performance.now() - t0;
+  sec.collisionBuilt = true;
+  state.collisionBuiltSections++;
+  state.collisionMs += performance.now() - t0;
+}
+
+async function ensureLazyCollisionCoverage(state, radius = 1) {
+  const pcx = Math.floor(player.pos.x / WORLD_CHUNK_SIZE);
+  const pcz = Math.floor(player.pos.z / WORLD_CHUNK_SIZE);
+  for (const sec of state.sections.values()) {
+    if (sec.collisionBuilt) continue;
+    if (Math.abs(sec.cx - pcx) > radius || Math.abs(sec.cz - pcz) > radius) continue;
+    await ensureLazyCollisionSection(state, sec);
+    if (state.cancelled || lazyUpload !== state) return;
+  }
+}
+
+function queueLazyCollisionCoverage(state) {
+  if (!state || state.cancelled || state.paused || state.collisionBusy ||
+      state.building || state.scheduled) return;
+  const col = `${Math.floor(player.pos.x / WORLD_CHUNK_SIZE)},${Math.floor(player.pos.z / WORLD_CHUNK_SIZE)}`;
+  if (state.lastCollisionColumn === col) return;
+  const now = performance.now();
+  if (now - (state.lastCollisionCheck || 0) < 130) return;
+  state.lastCollisionCheck = now;
+  state.lastCollisionColumn = col;
+  state.collisionBusy = true;
+  const run = async () => {
+    if (lazyUpload !== state || state.cancelled || state.paused) {
+      state.collisionBusy = false;
+      return;
+    }
+    try {
+      state.collisionPromise = ensureLazyCollisionCoverage(state, 1);
+      await state.collisionPromise;
+    } catch (err) {
+      console.error('Lazy collision coverage failed:', err);
+    } finally {
+      state.collisionBusy = false;
+      state.collisionPromise = null;
+    }
+  };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 220 });
+  else setTimeout(run, 16);
 }
 
 async function buildLazyUploadSection(state, sec) {
   if (state.cancelled || lazyUpload !== state || sec.built) return null;
+  await ensureLazyCollisionSection(state, sec);
+  if (state.cancelled || lazyUpload !== state) return null;
   const t0 = performance.now();
   try {
     const curKeys = sec.blockKeys;
@@ -3778,7 +3826,9 @@ function updateLazyBuildInfo(state) {
     sections: state.builtSections, totalSections: state.sections.size,
     cachedModels: state.modelCache.size, buriedOpaqueSkipped: state.buriedOpaqueSkipped,
     pass1Ms: null, pass2Ms: null, totalMs: Math.round(state.builtMs),
-    preloadMs: Math.round(state.physicsMs), initialMs: Math.round(state.initialMs || 0),
+    parseMs: Math.round(state.parseMs || 0), collisionMs: Math.round(state.collisionMs || 0),
+    collisionSections: state.collisionBuiltSections,
+    preloadMs: 0, initialMs: Math.round(state.initialMs || 0),
     meshCount: state.meshCount, faceCount: state.faceCount,
     complete: state.builtSections >= state.sections.size,
   };
@@ -3804,6 +3854,7 @@ async function pauseLazyUploadForSwap() {
   if (!state) return;
   state.paused = true;
   if (state.buildingPromise) await state.buildingPromise.catch(() => {});
+  if (state.collisionPromise) await state.collisionPromise.catch(() => {});
 }
 
 function queueLazyUploadWork() {
@@ -3859,9 +3910,11 @@ async function buildLazyMcaUpload() {
   worldBounds = bounds;
   const state = {
     name: uploadedRegion.name, blocks, stats, generation: lazyUploadGeneration,
-    acceptedLarge: !!uploadedRegion.acceptedLarge,
+    acceptedLarge: !!uploadedRegion.acceptedLarge, parseMs: uploadedRegion.parseMs || 0,
     totalBlocks: blocks.size, nonAirBlocks: stats.nonAirBlocks, chunks: stats.chunksRead,
     sections: new Map(), specMeta: new Map(), modelCache: new Map(),
+    collisionKinds: new Map(), collisionBuiltSections: 0, collisionMs: 0,
+    collisionBusy: false, lastCollisionColumn: null, lastCollisionCheck: 0,
     engineBatches: { opaque: [], transparent: [] },
     builtSections: 0, builtBlocks: 0, buriedOpaqueSkipped: 0, meshCount: 0, faceCount: 0,
     builtMs: 0, physicsMs: 0, initialMs: 0, concurrency: Math.max(1, CONFIG.render.concurrency || 12),
@@ -3889,13 +3942,11 @@ async function buildLazyMcaUpload() {
     sec.blockKeys.push(key);
   }
 
-  await prepareLazyUploadPhysics(state);
-  if (lazyUpload !== state || state.cancelled) return state;
-
   // Put the camera at the upload's final spawn/orientation before choosing the
   // first sections, then build only the nearest sections in that actual view.
   updatePlayerSpawnFromWorld();
   respawnPlayer();
+  player.flying = true; // keep the player safe while collision coverage is built
   player.yaw = 0;
   player.pitch = -0.62;
   cameraEngine.setThirdPerson(thirdPersonView);
@@ -3911,6 +3962,11 @@ async function buildLazyMcaUpload() {
     await buildLazyUploadSection(state, sec);
     if (lazyUpload !== state || state.cancelled) return state;
   }
+  // Block startup only on the player's own column. The surrounding 3x3
+  // collision neighbourhood is filled by queueLazyCollisionCoverage during
+  // idle time after the first visible frame is already available.
+  await ensureLazyCollisionCoverage(state, 0);
+  state.lastCollisionColumn = null;
   state.initialMs = performance.now() - initialStart;
   state.paused = false;
   reflectionDirty = true;
@@ -3960,6 +4016,7 @@ function updateRegionUploadUi() {
 }
 
 async function parseAndBuildRegionUpload({ name, size, buffer, regionX, regionZ, maxBlocks, acceptedLarge = false }) {
+  const parseStart = performance.now();
   const result = await parseRegionFile(buffer, {
     regionX, regionZ, maxBlocks,
     onProgress: (progress) => {
@@ -3967,9 +4024,13 @@ async function parseAndBuildRegionUpload({ name, size, buffer, regionX, regionZ,
         `${progress.nonAirBlocks.toLocaleString()} blocks...`);
     },
   });
+  result.parseMs = performance.now() - parseStart;
   if (result.warnings.length) console.warn(`MCA ${name}:`, result.warnings);
   await pauseLazyUploadForSwap();
-  uploadedRegion = { name, blocks: result.blocks, bounds: result.bounds, stats: result, acceptedLarge };
+  uploadedRegion = {
+    name, blocks: result.blocks, bounds: result.bounds, stats: result,
+    acceptedLarge, parseMs: result.parseMs,
+  };
   setRegionStatus(`Building ${name}: ${result.nonAirBlocks.toLocaleString()} blocks...`);
   updateRegionUploadUi();
   await build();
@@ -7813,6 +7874,7 @@ function animate() {
   renderer.render(scene, camera);
   updateOcclusionCulling();
   queueLazyUploadWork();
+  queueLazyCollisionCoverage(lazyUpload);
   if (blockOverlay) {
     // The overlay's opaque depth prepass + three OIT/composite passes are
     // wasted when no honey/slime batch intersects the camera frustum. Hide
