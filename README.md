@@ -276,6 +276,15 @@ in 138 pools across 84 materials, with 59 ranges hidden by occlusion. The
 `?touch=1` mobile path also builds through BatchedMesh (one-chunk test: 5
 batches / 5 geometries, still rendered correctly).
 
+Every loaded range is still frustum-tested per frame by BatchedMesh against the
+current projection matrix, so out-of-view and out-of-render-distance sections
+are not drawn. On the same loaded region, reducing manual Render distance from
+3,008 to 32 blocks cut a measured frame from 151 calls / 227,244 triangles to
+14 calls / 29,570 triangles. The sections stay cached in memory and reappear
+without rebuilding when they come back into view. This is draw-level
+visibility, not an LRU eviction of GPU ranges; the lazy scheduler also avoids
+building sections outside the current frustum.
+
 Flat grass/crops are modeled as crossed planes and must remain `DoubleSide`;
 a single plane is one surface and costs the same whether viewed from the front
 or back. Backface culling would make half of each plant disappear. Full solid
