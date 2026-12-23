@@ -539,14 +539,16 @@ MCA uploads now finish the initial build after only a small working set:
 
 - parsing/grouping and physics/collision precomputation still cover the whole
   uploaded region (so the player cannot fall through an unmeshed area);
-- only sections in a 3x3 chunk-column footprint around the bounds centre are
-  built before the viewer becomes ready;
+- the upload spawn position and downward look angle are applied first, then
+  only the nine nearest sections that actually intersect that camera frustum
+  are built before the viewer becomes ready;
 - the status line shows `built / total sections` and `waiting for view`; the
   remaining sections stay unbuilt, with no geometry or GPU buffers allocated;
 - once per idle callback, the scheduler picks the nearest unbuilt section that
-  either intersects the current camera frustum or is in the player's immediate
-  chunk column. Rotate or move toward new terrain and those sections start
-  loading; sections already behind the camera do not consume build work;
+  intersects the current camera frustum. There is no nearby-column build that
+  runs outside the view: sections behind the camera or above/below its current
+  view stay unbuilt until the camera actually sees them. Rotate or move toward
+  new terrain and those sections start loading;
 - each section resolves its one-block neighbour shell from the uploaded block
   data, so boundary faces are culled correctly even before neighbouring
   sections have meshes;

@@ -3662,13 +3662,10 @@ function findLazyNextSection(state) {
   camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
   _lazyProjView.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   _lazyFrustum.setFromProjectionMatrix(_lazyProjView);
-  const playerColX = Math.floor(player.pos.x / WORLD_CHUNK_SIZE);
-  const playerColZ = Math.floor(player.pos.z / WORLD_CHUNK_SIZE);
   let best = null, bestScore = Infinity;
   for (const sec of state.sections.values()) {
     if (sec.built) continue;
-    const nearPlayer = (sec.cx - playerColX) ** 2 + (sec.cz - playerColZ) ** 2 <= 1;
-    if (!nearPlayer && !_lazyFrustum.intersectsBox(sec.box)) continue;
+    if (!_lazyFrustum.intersectsBox(sec.box)) continue;
     const dx = sec.cx * WORLD_CHUNK_SIZE + 8 - camera.position.x;
     const dy = sec.cy * WORLD_CHUNK_SIZE + 8 - camera.position.y;
     const dz = sec.cz * WORLD_CHUNK_SIZE + 8 - camera.position.z;
@@ -3798,32 +3795,22 @@ async function buildLazyMcaUpload() {
   await prepareLazyUploadPhysics(state);
   if (lazyUpload !== state || state.cancelled) return state;
 
+  // Put the camera at the upload's final spawn/orientation before choosing the
+  // first sections, then build only the nearest sections in that actual view.
+  updatePlayerSpawnFromWorld();
+  respawnPlayer();
+  player.yaw = 0;
+  player.pitch = -0.62;
+  cameraEngine.setThirdPerson(thirdPersonView);
+  cameraEngine.eyeHeight = player.eyeHeight;
+  cameraEngine.eyeHeightOld = player.eyeHeight;
+  cameraEngine.update(player, 1);
+  camera.updateMatrixWorld();
+  camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
   const initialStart = performance.now();
-  const centerColX = Math.floor(((bounds.minX + bounds.maxX) * 0.5) / WORLD_CHUNK_SIZE);
-  const centerColZ = Math.floor(((bounds.minZ + bounds.maxZ) * 0.5) / WORLD_CHUNK_SIZE);
-  let initial = [];
-  for (const sec of state.sections.values()) {
-    const colDist = (sec.cx - centerColX) ** 2 + (sec.cz - centerColZ) ** 2;
-    if (colDist <= 2) initial.push(sec);
-  }
-  if (!initial.length) {
-    let nearest = null, nearestDist = Infinity;
-    for (const sec of state.sections.values()) {
-      const d = (sec.cx - centerColX) ** 2 + (sec.cz - centerColZ) ** 2;
-      if (d < nearestDist) { nearestDist = d; nearest = sec; }
-    }
-    if (nearest) initial = [nearest];
-  }
-  const initialCenterX = centerColX * WORLD_CHUNK_SIZE + 8;
-  const initialCenterZ = centerColZ * WORLD_CHUNK_SIZE + 8;
-  initial.sort((a, b) => {
-    const da = (a.cx * WORLD_CHUNK_SIZE + 8 - initialCenterX) ** 2 +
-      (a.cz * WORLD_CHUNK_SIZE + 8 - initialCenterZ) ** 2 + (a.cy * WORLD_CHUNK_SIZE + 8) ** 2;
-    const db = (b.cx * WORLD_CHUNK_SIZE + 8 - initialCenterX) ** 2 +
-      (b.cz * WORLD_CHUNK_SIZE + 8 - initialCenterZ) ** 2 + (b.cy * WORLD_CHUNK_SIZE + 8) ** 2;
-    return da - db;
-  });
-  for (const sec of initial) {
+  for (let i = 0; i < 9; i++) {
+    const sec = findLazyNextSection(state);
+    if (!sec) break;
     await buildLazyUploadSection(state, sec);
     if (lazyUpload !== state || state.cancelled) return state;
   }
