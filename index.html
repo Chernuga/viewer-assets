@@ -24,7 +24,7 @@
     .setting-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
     .setting-head label { font-size:10px; letter-spacing:0.08em; text-transform:uppercase; color:var(--muted); }
     #fovValue { color:var(--accent); font-family:var(--mono); font-size:11px; }
-    #fovSlider, #reflectionStrengthSlider, #heightResSlider { width:100%; accent-color:#39ff14; cursor:pointer; }
+    #fovSlider, #sensitivitySlider, #renderDistanceSlider, #timeSlider, #reflectionStrengthSlider, #heightResSlider { width:100%; accent-color:#39ff14; cursor:pointer; }
     #reflectionValue, #heightResValue { color:var(--accent); font-family:var(--mono); font-size:11px; }
     .viewer { flex:1 1 0; min-width:0; min-height:0; position:relative; }
     #webgl-canvas { display:block; width:100%; height:100%; }
@@ -131,6 +131,22 @@
             <span id="sensitivityValue">100%</span>
           </div>
           <input id="sensitivitySlider" type="range" min="0" max="200" step="1" value="100" />
+        </div>
+        <div class="setting">
+          <div class="setting-head">
+            <label for="renderDistanceSlider">Render distance</label>
+            <span id="renderDistanceValue">Auto</span>
+          </div>
+          <input id="renderDistanceSlider" type="range" min="2" max="32" step="1" value="12" title="Manual render distance in chunks" />
+          <button id="renderDistanceAutoBtn" class="btn toggle on" aria-pressed="true" title="Auto uses the full view range (5000 blocks). Drag the slider to choose 2-32 chunks manually.">Render distance: Auto</button>
+        </div>
+        <div class="setting">
+          <div class="setting-head">
+            <label for="timeSlider">Time of day</label>
+            <span id="timeValue">09:00</span>
+          </div>
+          <input id="timeSlider" type="range" min="0" max="1439" step="1" value="540" title="Time of day (24-hour)" />
+          <button id="timeAutoBtn" class="btn toggle on" aria-pressed="true" title="Auto resumes the day cycle. Drag the slider to hold a fixed time.">Time: Auto</button>
         </div>
         <div class="setting">
           <div class="setting-head">
@@ -245,6 +261,10 @@ const CONFIG_DEFAULTS = {
   player: {
     fov: 70,
     mouseSensitivity: 0.5,
+    renderDistance: 12,
+    renderDistanceAuto: true,
+    timeOfDayMinutes: 540,
+    timeAuto: true,
     startFlying: true,
   },
   ui: {
@@ -541,6 +561,8 @@ let moonMesh = null;
 let moonTextures = [];
 let currentMoonPhaseIndex = -1;
 let dayElapsed = 0;
+let skyHorizonPalette = null;
+const _skyFogColor = new THREE.Color();
 let starContainer = null;
 let starMesh = null;
 
@@ -594,8 +616,63 @@ async function loadSkyTexture() {
   });
 }
 
+// Sample the sky texture's horizon band once. The sky is rendered by the
+// custom viewer shader (not Three Fog), so this gives manual render distance a
+// matching atmospheric fade instead of a hard world cutoff.
+function buildSkyHorizonPalette() {
+  skyHorizonPalette = null;
+  try {
+    const img = skyTexture?.image;
+    if (!img || !img.width || !img.height) return;
+    const wrap = document.createElement('canvas');
+    wrap.width = img.width;
+    wrap.height = img.height;
+    const ctx = wrap.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0);
+    const states = Math.max(1, CONFIG.sky.stateCount | 0);
+    const colors = [];
+    for (let s = 0; s < states; s++) {
+      const y = Math.max(0, Math.min(img.height - 1,
+        Math.floor((s + 0.5) * img.height / states)));
+      const row = ctx.getImageData(0, y, img.width, 1).data;
+      let r = 0, g = 0, b = 0, count = 0;
+      for (let x = 0; x < img.width; x += Math.max(1, Math.floor(img.width / 16))) {
+        r += row[x * 4]; g += row[x * 4 + 1]; b += row[x * 4 + 2]; count++;
+      }
+      colors.push(count ? [r / count, g / count, b / count] : [128, 128, 128]);
+    }
+    skyHorizonPalette = colors;
+  } catch (err) {
+    // Cross-origin textures can make the 2D canvas unreadable. In that case
+    // manual distance just falls back to the normal far-plane cut.
+    skyHorizonPalette = null;
+  }
+}
+
+function getSkyFogColor(target) {
+  if (!skyHorizonPalette?.length || !skyMaterial) return null;
+  const u = skyMaterial.uniforms;
+  const current = Math.max(0, Math.floor(u.currentState.value)) % skyHorizonPalette.length;
+  const next = Math.max(0, Math.floor(u.nextState.value)) % skyHorizonPalette.length;
+  const blend = Math.max(0, Math.min(1, u.blend.value));
+  const a = skyHorizonPalette[current], b = skyHorizonPalette[next];
+  let r = a[0] + (b[0] - a[0]) * blend;
+  let g = a[1] + (b[1] - a[1]) * blend;
+  let bl = a[2] + (b[2] - a[2]) * blend;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  r = (lum + (r - lum) * CONFIG.sky.saturation) * CONFIG.sky.brightness;
+  g = (lum + (g - lum) * CONFIG.sky.saturation) * CONFIG.sky.brightness;
+  bl = (lum + (bl - lum) * CONFIG.sky.saturation) * CONFIG.sky.brightness;
+  return target.setRGB(
+    Math.max(0, Math.min(255, r)) / 255,
+    Math.max(0, Math.min(255, g)) / 255,
+    Math.max(0, Math.min(255, bl)) / 255,
+    THREE.SRGBColorSpace);
+}
+
 async function setupSky() {
   skyTexture = await loadSkyTexture();
+  buildSkyHorizonPalette();
   skyMaterial = await loadPlainShader('viewer/sky.vsh', 'viewer/sky.fsh', {
     skyTexture: { value: skyTexture },
     currentState: { value: 0.0 },
@@ -3346,6 +3423,16 @@ const COLLISION_EPS = 1e-7;
 const PLAYER_MODE_KEY = 'voxelBuilderViewMode';
 const FOV_STORAGE_KEY = 'voxelBuilderFov';
 const SENSITIVITY_STORAGE_KEY = 'voxelBuilderMouseSensitivity';
+const RENDER_DISTANCE_STORAGE_KEY = 'voxelBuilderRenderDistance';
+const RENDER_DISTANCE_AUTO_KEY = 'voxelBuilderRenderDistanceAuto';
+const TIME_OF_DAY_STORAGE_KEY = 'voxelBuilderTimeOfDay';
+const TIME_AUTO_KEY = 'voxelBuilderTimeAuto';
+const AUTO_DEPTH_FAR = 5000;
+let renderDistanceAuto = true;
+let renderDistanceChunks = 12;
+let timeAuto = true;
+let manualTimeMinutes = 540;
+let lastTimeUiMinute = -1;
 
 const player = {
   pos: new THREE.Vector3(camera.position.x, camera.position.y - EYE_HEIGHT, camera.position.z),
@@ -5808,6 +5895,7 @@ function initCreativeUI() {
 function updateHud() {
   const hud = document.getElementById('hud');
   if (!hud) return;
+  if (timeAuto) updateTimeUi();
   if (cameraMode !== 'creative') {
     hud.textContent = 'Orbit camera';
     return;
@@ -5860,6 +5948,158 @@ function setMouseSensitivity(value, persist = true) {
   if (persist) localStorage.setItem(SENSITIVITY_STORAGE_KEY, String(sensitivity));
 }
 
+function formatTimeOfDay(minutes) {
+  const m = ((Math.round(minutes) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
+function timeStartHours() {
+  return ((6 + 12 * (CONFIG.dayCycle?.startAnglePi ?? 0.25)) % 24 + 24) % 24;
+}
+
+function timeOfDayFromDayElapsed(seconds) {
+  const cycle = CONFIG.dayCycle.cycleSeconds;
+  const hours = (timeStartHours() + (seconds / cycle) * 24) % 24;
+  return ((hours + 24) % 24) * 60;
+}
+
+function dayElapsedForTimeOfDay(minutes, dayIndex = 0) {
+  const cycle = CONFIG.dayCycle.cycleSeconds;
+  const phaseHours = ((minutes / 60 - timeStartHours()) % 24 + 24) % 24;
+  return dayIndex * cycle + (phaseHours / 24) * cycle;
+}
+
+function syncSkyToDayElapsed() {
+  const cycle = CONFIG.dayCycle.cycleSeconds;
+  const skyCycle = CONFIG.sky.stateCount * CONFIG.sky.stateDuration;
+  skyElapsed = ((dayElapsed % cycle + cycle) % cycle) / cycle * skyCycle;
+}
+
+function updateTimeUi() {
+  const minutes = timeAuto ? timeOfDayFromDayElapsed(dayElapsed) : manualTimeMinutes;
+  const rounded = ((Math.round(minutes) % 1440) + 1440) % 1440;
+  if (rounded === lastTimeUiMinute) {
+    // Keep the button state in sync even when only the mode changed.
+    const button = document.getElementById('timeAutoBtn');
+    if (button) {
+      button.classList.toggle('on', timeAuto);
+      button.classList.toggle('off', !timeAuto);
+      button.setAttribute('aria-pressed', String(timeAuto));
+      button.textContent = `Time: ${timeAuto ? 'Auto' : 'Manual'}`;
+    }
+    return;
+  }
+  lastTimeUiMinute = rounded;
+  const slider = document.getElementById('timeSlider');
+  if (slider) slider.value = String(rounded);
+  const label = document.getElementById('timeValue');
+  if (label) label.textContent = formatTimeOfDay(rounded);
+  const button = document.getElementById('timeAutoBtn');
+  if (button) {
+    button.classList.toggle('on', timeAuto);
+    button.classList.toggle('off', !timeAuto);
+    button.setAttribute('aria-pressed', String(timeAuto));
+    button.textContent = `Time: ${timeAuto ? 'Auto' : 'Manual'}`;
+  }
+}
+
+function setTimeOfDay(minutes, persist = true) {
+  timeAuto = false;
+  manualTimeMinutes = ((Math.round(Number(minutes) || 0) % 1440) + 1440) % 1440;
+  const cycle = CONFIG.dayCycle.cycleSeconds;
+  dayElapsed = dayElapsedForTimeOfDay(manualTimeMinutes, Math.floor(dayElapsed / cycle));
+  syncSkyToDayElapsed();
+  CONFIG.player.timeAuto = false;
+  CONFIG.player.timeOfDayMinutes = manualTimeMinutes;
+  lastTimeUiMinute = -1;
+  updateTimeUi();
+  if (persist) {
+    localStorage.setItem(TIME_AUTO_KEY, 'false');
+    localStorage.setItem(TIME_OF_DAY_STORAGE_KEY, String(manualTimeMinutes));
+  }
+}
+
+function setTimeAuto(on, persist = true) {
+  timeAuto = !!on;
+  if (!timeAuto) {
+    manualTimeMinutes = ((Math.round(timeOfDayFromDayElapsed(dayElapsed)) % 1440) + 1440) % 1440;
+    CONFIG.player.timeOfDayMinutes = manualTimeMinutes;
+  }
+  CONFIG.player.timeAuto = timeAuto;
+  lastTimeUiMinute = -1;
+  updateTimeUi();
+  if (persist) {
+    localStorage.setItem(TIME_AUTO_KEY, timeAuto ? 'true' : 'false');
+    if (!timeAuto) localStorage.setItem(TIME_OF_DAY_STORAGE_KEY, String(manualTimeMinutes));
+  }
+}
+
+function updateRenderDistanceUi() {
+  const slider = document.getElementById('renderDistanceSlider');
+  if (slider && Number(slider.value) !== renderDistanceChunks) slider.value = String(renderDistanceChunks);
+  const label = document.getElementById('renderDistanceValue');
+  if (label) label.textContent = renderDistanceAuto ? 'Auto' : `${renderDistanceChunks} chunks`;
+  const button = document.getElementById('renderDistanceAutoBtn');
+  if (button) {
+    button.classList.toggle('on', renderDistanceAuto);
+    button.classList.toggle('off', !renderDistanceAuto);
+    button.setAttribute('aria-pressed', String(renderDistanceAuto));
+    button.textContent = `Render distance: ${renderDistanceAuto ? 'Auto' : 'Manual'}`;
+  }
+}
+
+function applyRenderDistance() {
+  const far = renderDistanceAuto ? AUTO_DEPTH_FAR : Math.max(32, renderDistanceChunks * 16);
+  cameraEngine.depthFar = far;
+  if (CONFIG.player) {
+    CONFIG.player.renderDistance = renderDistanceChunks;
+    CONFIG.player.renderDistanceAuto = renderDistanceAuto;
+  }
+  updateRenderDistanceUi();
+}
+
+function setRenderDistanceChunks(value, persist = true) {
+  renderDistanceAuto = false;
+  renderDistanceChunks = Math.max(2, Math.min(32, Math.round(Number(value) || 12)));
+  applyRenderDistance();
+  if (persist) {
+    localStorage.setItem(RENDER_DISTANCE_STORAGE_KEY, String(renderDistanceChunks));
+    localStorage.setItem(RENDER_DISTANCE_AUTO_KEY, 'false');
+  }
+}
+
+function setRenderDistanceAuto(on, persist = true) {
+  renderDistanceAuto = !!on;
+  applyRenderDistance();
+  if (persist) {
+    localStorage.setItem(RENDER_DISTANCE_AUTO_KEY, renderDistanceAuto ? 'true' : 'false');
+    localStorage.setItem(RENDER_DISTANCE_STORAGE_KEY, String(renderDistanceChunks));
+  }
+}
+
+function initDisplayControls() {
+  const cfg = CONFIG.player || {};
+  const savedDistance = parseInt(localStorage.getItem(RENDER_DISTANCE_STORAGE_KEY), 10);
+  renderDistanceChunks = Math.max(2, Math.min(32,
+    Number.isFinite(savedDistance) ? savedDistance : (cfg.renderDistance ?? 12)));
+  const savedDistanceAuto = localStorage.getItem(RENDER_DISTANCE_AUTO_KEY);
+  renderDistanceAuto = savedDistanceAuto === null
+    ? (cfg.renderDistanceAuto ?? true) : savedDistanceAuto === 'true';
+
+  const savedTime = parseInt(localStorage.getItem(TIME_OF_DAY_STORAGE_KEY), 10);
+  manualTimeMinutes = ((Number.isFinite(savedTime) ? savedTime : (cfg.timeOfDayMinutes ?? 540)) % 1440 + 1440) % 1440;
+  const savedTimeAuto = localStorage.getItem(TIME_AUTO_KEY);
+  timeAuto = savedTimeAuto === null ? (cfg.timeAuto ?? true) : savedTimeAuto === 'true';
+  if (!timeAuto) {
+    const cycle = CONFIG.dayCycle.cycleSeconds;
+    dayElapsed = dayElapsedForTimeOfDay(manualTimeMinutes, Math.floor(dayElapsed / cycle));
+    syncSkyToDayElapsed();
+  }
+  applyRenderDistance();
+  lastTimeUiMinute = -1;
+  updateTimeUi();
+}
+
 function initPlayerController() {
   const cfg = CONFIG.player || {};
   const savedFov = parseFloat(localStorage.getItem(FOV_STORAGE_KEY));
@@ -5884,6 +6124,7 @@ function initPlayerController() {
   movementEngine.resetClock();
   cameraEngine.eyeHeight = player.eyeHeight;
   cameraEngine.eyeHeightOld = player.eyeHeight;
+  initDisplayControls();
 }
 
 window.addEventListener('keydown', (e) => {
@@ -6239,6 +6480,18 @@ document.getElementById('fovSlider').addEventListener('input', (e) => {
 document.getElementById('sensitivitySlider').addEventListener('input', (e) => {
   setMouseSensitivity(Number(e.target.value) / 200, true);
 });
+document.getElementById('renderDistanceSlider').addEventListener('input', (e) => {
+  setRenderDistanceChunks(Number(e.target.value), true);
+});
+document.getElementById('renderDistanceAutoBtn').addEventListener('click', () => {
+  setRenderDistanceAuto(!renderDistanceAuto, true);
+});
+document.getElementById('timeSlider').addEventListener('input', (e) => {
+  setTimeOfDay(Number(e.target.value), true);
+});
+document.getElementById('timeAutoBtn').addEventListener('click', () => {
+  setTimeAuto(!timeAuto, true);
+});
 
 document.getElementById('reflectionStrengthSlider').addEventListener('input', (e) => {
   setReflectionStrengthPercent(e.target.value, true);
@@ -6351,7 +6604,7 @@ let gameTime = 0;
 
 function updateSky(delta) {
   if (!skyMaterial) return;
-  skyElapsed += delta;
+  if (timeAuto) skyElapsed += delta;
   const totalProgress = skyElapsed / CONFIG.sky.stateDuration;
   const stateIndex = Math.floor(totalProgress) % CONFIG.sky.stateCount;
   const nextIndex = (stateIndex + 1) % CONFIG.sky.stateCount;
@@ -6364,6 +6617,10 @@ function updateSky(delta) {
   skyMaterial.uniforms.nextState.value = nextIndex;
   skyMaterial.uniforms.blend.value = blend;
   skyMesh.position.copy(camera.position);
+  // Keep the sky dome inside a manual render-distance far plane while
+  // preserving its angular appearance.
+  const skyScale = Math.min(1, (camera.far * 0.5) / 800);
+  if (skyMesh.scale.x !== skyScale) skyMesh.scale.setScalar(skyScale);
 }
 
 const _orientMat = new THREE.Matrix4();
@@ -6388,22 +6645,26 @@ function orientCelestial(mesh, angle) {
 
 function updateCelestialBodies(delta) {
   if (!sunMesh && !moonMesh && !starMesh) return;
-  dayElapsed += delta;
+  if (timeAuto) dayElapsed += delta;
   const angle = CONFIG.dayCycle.startAngleRadians + (dayElapsed / CONFIG.dayCycle.cycleSeconds) * Math.PI * 2;
   const sinAngle = Math.sin(angle);
+  const sunDistanceScale = Math.min(1, (camera.far * 0.55) / CONFIG.sun.distance);
+  const moonDistanceScale = Math.min(1, (camera.far * 0.55) / CONFIG.moon.distance);
 
   if (sunMesh) {
-    const sunX = Math.cos(angle) * CONFIG.sun.distance;
-    const sunY = Math.sin(angle) * CONFIG.sun.distance;
+    const sunX = Math.cos(angle) * CONFIG.sun.distance * sunDistanceScale;
+    const sunY = Math.sin(angle) * CONFIG.sun.distance * sunDistanceScale;
     sunMesh.position.set(camera.position.x + sunX, camera.position.y + sunY, camera.position.z);
+    sunMesh.scale.setScalar(sunDistanceScale);
     orientCelestial(sunMesh, angle);
     sunMesh.visible = true;
   }
   if (moonMesh) {
     const moonAngle = angle + Math.PI;
-    const moonX = Math.cos(moonAngle) * CONFIG.moon.distance;
-    const moonY = Math.sin(moonAngle) * CONFIG.moon.distance;
+    const moonX = Math.cos(moonAngle) * CONFIG.moon.distance * moonDistanceScale;
+    const moonY = Math.sin(moonAngle) * CONFIG.moon.distance * moonDistanceScale;
     moonMesh.position.set(camera.position.x + moonX, camera.position.y + moonY, camera.position.z);
+    moonMesh.scale.setScalar(moonDistanceScale);
     orientCelestial(moonMesh, moonAngle);
     moonMesh.visible = true;
     const dayCount = Math.floor(dayElapsed / CONFIG.dayCycle.cycleSeconds);
@@ -6415,6 +6676,8 @@ function updateCelestialBodies(delta) {
   }
   if (starContainer && starMesh) {
     starContainer.position.copy(camera.position);
+    const starScale = Math.min(1, (camera.far * 0.55) / CONFIG.stars.distance);
+    if (starContainer.scale.x !== starScale) starContainer.scale.setScalar(starScale);
     starContainer.rotation.z = angle - CONFIG.dayCycle.startAngleRadians;
     let night = 0;
     if (sinAngle < -0.05) night = Math.min(1, (-sinAngle - 0.05) / 0.35);
@@ -6476,6 +6739,19 @@ function updateEnvironmentEffects() {
     powder: { fog: 0x9fbbcc, color: 0x9fbbcc, near: 0, far: 2, tint: 'rgba(159,187,204,0)', opacity: 0, image: 'none', blend: 'normal', size: 'auto' },
   };
   const preset = presets[mode];
+  let hasFog = !!preset.fog;
+  let distanceFogColor = null;
+  let fogNear = preset.near;
+  let fogFar = preset.far;
+  if (mode === 'none' && !renderDistanceAuto) {
+    distanceFogColor = getSkyFogColor(_skyFogColor);
+    if (distanceFogColor) {
+      hasFog = true;
+      const renderFar = Math.max(32, renderDistanceChunks * 16);
+      fogNear = renderFar * 0.68;
+      fogFar = renderFar;
+    }
+  }
 
   if (mode === 'none') {
     if (environmentSkyHidden) {
@@ -6500,13 +6776,14 @@ function updateEnvironmentEffects() {
   const showOverlay = mode === 'water' && thirdPersonView === 0;
   const tintOpacity = (mode === 'water' && !showOverlay) ? 0 : preset.opacity;
 
-  if (!preset.fog) {
+  if (!hasFog) {
     scene.fog = null;
   } else {
-    if (!scene.fog) scene.fog = new THREE.Fog(preset.fog, preset.near, preset.far);
-    scene.fog.color.setHex(preset.fog);
-    scene.fog.near = preset.near;
-    scene.fog.far = preset.far;
+    if (!scene.fog) scene.fog = new THREE.Fog(preset.fog ?? 0x000000, fogNear, fogFar);
+    if (distanceFogColor) scene.fog.color.copy(distanceFogColor);
+    else scene.fog.color.setHex(preset.fog);
+    scene.fog.near = fogNear;
+    scene.fog.far = fogFar;
   }
 
   const tint = document.getElementById('environmentTint');
@@ -6524,12 +6801,15 @@ function updateEnvironmentEffects() {
     if (!mat || seen.has(mat) || !mat.uniforms) continue;
     seen.add(mat);
     const u = mat.uniforms;
-    if (u.FogColor) u.FogColor.value.set(
-      ((preset.color >> 16) & 255) / 255,
-      ((preset.color >> 8) & 255) / 255,
-      (preset.color & 255) / 255, 1);
-    if (u.FogEnvironmentalStart) u.FogEnvironmentalStart.value = preset.near;
-    if (u.FogEnvironmentalEnd) u.FogEnvironmentalEnd.value = preset.far;
+    if (u.FogColor) {
+      if (distanceFogColor) u.FogColor.value.set(distanceFogColor.r, distanceFogColor.g, distanceFogColor.b, 1);
+      else u.FogColor.value.set(
+        ((preset.color >> 16) & 255) / 255,
+        ((preset.color >> 8) & 255) / 255,
+        (preset.color & 255) / 255, 1);
+    }
+    if (u.FogEnvironmentalStart) u.FogEnvironmentalStart.value = fogNear;
+    if (u.FogEnvironmentalEnd) u.FogEnvironmentalEnd.value = fogFar;
   }
 }
 
@@ -6567,7 +6847,7 @@ let occState = null;
 const OCC_DISABLED = new URLSearchParams(location.search).has('noocc');
 const OCC_QUERY_BUDGET = 16;
 let occLastX = NaN, occLastY = NaN, occLastZ = NaN, occLastQx = 0, occLastQy = 0, occLastQz = 0, occLastQw = 1;
-let occLastFov = NaN, occLastAspect = NaN;
+let occLastFov = NaN, occLastAspect = NaN, occLastFar = NaN;
 let occStableView = false;
 let occPendingCount = 0;
 let occNeedsCount = 0;
@@ -6686,8 +6966,8 @@ function updateOcclusionCulling() {
   const moved = !Number.isFinite(mdx) || mdx * mdx + mdy * mdy + mdz * mdz > 1e-4 || mdot < 0.999999;
   occLastX = camera.position.x; occLastY = camera.position.y; occLastZ = camera.position.z;
   occLastQx = camera.quaternion.x; occLastQy = camera.quaternion.y; occLastQz = camera.quaternion.z; occLastQw = camera.quaternion.w;
-  const projectionChanged = camera.fov !== occLastFov || camera.aspect !== occLastAspect;
-  occLastFov = camera.fov; occLastAspect = camera.aspect;
+  const projectionChanged = camera.fov !== occLastFov || camera.aspect !== occLastAspect || camera.far !== occLastFar;
+  occLastFov = camera.fov; occLastAspect = camera.aspect; occLastFar = camera.far;
 
   // A moving camera invalidates every cached result (no stale chunks at the
   // screen edge). We reset once per movement, not once per moved frame.
@@ -7516,8 +7796,21 @@ window.__player = player;
 window.__renderer = renderer;
 window.__fps = () => fpsValue;
 window.__playerInput = playerInput;
-window.__setDayElapsed = (seconds) => { dayElapsed = Number(seconds) || 0; };
+window.__setDayElapsed = (seconds) => {
+  dayElapsed = Number(seconds) || 0;
+  syncSkyToDayElapsed();
+  lastTimeUiMinute = -1;
+  updateTimeUi();
+};
 window.__getDayElapsed = () => dayElapsed;
+window.__displayControls = () => ({
+  renderDistanceAuto, renderDistanceChunks, timeAuto, manualTimeMinutes,
+  dayElapsed, skyElapsed,
+  skyState: skyMaterial ? skyMaterial.uniforms.currentState.value : null,
+  far: cameraEngine.depthFar, cameraFar: camera.far,
+  skyFogPalette: !!skyHorizonPalette,
+  fog: scene.fog ? { color: scene.fog.color.getHexString(), near: scene.fog.near, far: scene.fog.far } : null,
+});
 window.__cameraMode = () => cameraMode;
 window.__lookEngine = lookEngine;
 window.__mouseStats = mouseStats;

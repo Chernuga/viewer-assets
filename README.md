@@ -414,8 +414,9 @@ Only **Build** stays in the header. The **Settings** button below it opens a
 dropdown containing the field-of-view slider (30-110°), the reflection-strength
 slider (0-100%), the heightmap toggle, the heightmap-resolution slider
 (16/256/512 px), the reflections mode cycle (Off/Normal/Minimal/Flat), the
-Creative/Orbit camera switch, and Refresh SHA. Clicking outside the menu or
-pressing Esc closes it.
+Creative/Orbit camera switch, the render-distance slider (2-32 chunks), the
+time-of-day slider (00:00-23:59), their Auto buttons, and Refresh SHA. Clicking
+outside the menu or pressing Esc closes it.
 
 The FOV slider applies live to both cameras and is stored in `localStorage`
 (`voxelBuilderFov`), overriding `player.fov` from the config on later loads. The
@@ -430,6 +431,32 @@ reflection-strength slider scales all reflective materials and is stored in
 value (0.5 = 50% default). The heightmap-resolution slider rebuilds the world
 with freshly generated height textures and is stored in
 `voxelBuilderHeightMapResolution`.
+
+The **Render distance** slider selects 2-32 chunks manually (one chunk = 16
+blocks; the camera far plane is `chunks * 16`). Manual mode keeps the sky
+dome, sun, moon and stars inside the reduced far plane by scaling their
+appearance and adds linear horizon fog from 68% of the far plane. The fog
+colour is sampled from the current sky texture state/blend (and its
+brightness/saturation), so the cutoff fades into the sky instead of ending at
+a hard edge. **Render distance: Auto** is the default and restores the
+existing full 5000-block range with no atmospheric fog. Dragging the slider
+turns Auto off; the Auto button switches it back on. The manual chunk count
+and Auto flag persist in `voxelBuilderRenderDistance` and
+`voxelBuilderRenderDistanceAuto`; config defaults are
+`player.renderDistance` (12) and `player.renderDistanceAuto` (true).
+
+The **Time of day** slider chooses a fixed 24-hour time from 00:00 through
+23:59. The clock offset is derived from the configured
+`dayCycle.startAnglePi` and cycle length, and moving the slider maps that time
+onto the existing sun/moon/lighting angle while preserving the current day
+number. Manual mode holds `dayElapsed` and the sky texture's state clock still,
+so lighting, sun/moon and sky background remain at that time. Dragging the
+slider turns Time Auto off; the **Time: Auto** button resumes the existing
+automatic day cycle from the held time. The clock and Auto flag persist in
+`voxelBuilderTimeOfDay` and `voxelBuilderTimeAuto`; config defaults are
+`player.timeOfDayMinutes` (540 = 09:00) and `player.timeAuto` (true).
+`window.__displayControls()` exposes the effective distance, time, fog and
+far-plane values for diagnostics.
 
 ## Creative movement
 
@@ -544,6 +571,10 @@ texture background without a dark square or edge halo. The sun and moon are
 opposite each other; the moon advances through the eight vanilla phase
 textures once per day. In the reflection probe they are hidden whenever their
 center is below the camera horizon; the real sky still draws them normally.
+With **Time: Manual**, the clock, sky texture states, sun/moon and lighting all
+hold at the slider's time; **Time: Auto** advances them from that position.
+The celestial quads and sky dome are scaled to stay inside a manual render
+distance's far plane, preserving their angular size.
 
 ## TODO
 

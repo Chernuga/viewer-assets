@@ -99,6 +99,12 @@ engines:
 - look: 100 px at sensitivity 0.5 produces `-0.261799` rad (`-15°`), matching `f^3*8*0.15` degrees/pixel
 - mouse sensitivity UI: setting the slider to 86% stored `0.43`, displayed `86%`, and `degreesPerPixel(0.43)` returned `0.1152862944` exactly matching `(0.43*0.6+0.2)^3*8*0.15`; restoring the slider returned to `100%` / `0.5` / `0.15°/px`
 - raw mouse capture: pointer lock requests `unadjustedMovement: true` (with a normal pointer-lock fallback when the browser rejects the option) so OS pointer acceleration does not inflate the Minecraft sensitivity at 100%
+- display controls: fresh state shows Render distance `Auto` at camera far `5000`, and Time `Auto` advancing (09:00 at dayElapsed 0; 14:00 after ~16.7 s); the new sliders and Auto buttons were visible in the settings panel
+- time slider: setting 12:00 produced `dayElapsed=10`, `skyElapsed=10`, `skyState=1`, label `12:00` and `Time: Manual`; after 500 ms both elapsed values were still 10, then `Time: Auto` resumed them at 10.35 s (label advanced to 12:08 shortly after)
+- time persistence: after reload the manual noon state returned with label `12:00`, `Time: Manual`, `dayElapsed=10`, `skyElapsed=10`, and `skyState=1`; the rendered sky was daylight
+- render distance slider: 2 chunks gave `camera.far=32` with fog near 21.76/far 32; 32 chunks gave far 512 with fog near 348.16/far 512; sky-horizon palette sampled successfully and the fog colour was `c8f2ff`/`c8f1ff`; the Auto button restored far 5000 with `fog=null`
+- render distance persistence: setting 4 chunks, reloading, and reading the UI gave `4 chunks` / `Render distance: Manual` / far 64 and fog near 43.52/far 64; switching Auto back on restored far 5000 and cleared fog
+- render distance lighting: manual 4-chunk 129x129 stone plane rendered with sky, sun/moon scaling and a fog-faded horizon; no runtime error and the sky dome/celestial objects stayed in view
 - eye smoothing: sneaking target `1.27`, camera eye reached `1.27004`; after
   release it moved back toward `1.62` (`1.60906`)
 - sprint modifier: exact `((0.1 * 1.3) / 0.1 + 1) / 2 = 1.15`; camera FOV interpolation reaches `1.15` at base 70

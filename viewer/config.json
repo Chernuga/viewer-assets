@@ -74,6 +74,10 @@
   "player": {
     "fov": 70,
     "mouseSensitivity": 0.5,
+    "renderDistance": 12,
+    "renderDistanceAuto": true,
+    "timeOfDayMinutes": 540,
+    "timeAuto": true,
     "startFlying": true
   },
   "ui": {
