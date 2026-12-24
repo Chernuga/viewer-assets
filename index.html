@@ -293,6 +293,46 @@ function releaseIndexedRegionReader(reader) {
   mcaRegionWorker.postMessage({ type: 'release', readerId: reader.workerId, id: mcaWorkerRequestId++ });
 }
 
+let faceMeshWorker = null;
+let faceMeshRequestId = 1;
+const faceMeshPending = new Map();
+let faceWorkerJobs = 0, faceWorkerFaces = 0, faceWorkerMs = 0;
+
+function getFaceMeshWorker() {
+  if (faceMeshWorker) return faceMeshWorker;
+  if (typeof Worker === 'undefined' || window.__faceWorker === false) return null;
+  try {
+    faceMeshWorker = new Worker(new URL('./viewer/face-worker.js?v=1', import.meta.url), { type: 'module' });
+    faceMeshWorker.onmessage = (event) => {
+      const msg = event.data || {};
+      const pending = faceMeshPending.get(msg.id);
+      if (!pending) return;
+      faceMeshPending.delete(msg.id);
+      if (msg.ok) pending.resolve(msg); else pending.reject(new Error(msg.error || 'Face worker failed'));
+    };
+    faceMeshWorker.onerror = (event) => {
+      const err = new Error(event.message || 'Face worker script error');
+      for (const pending of faceMeshPending.values()) pending.reject(err);
+      faceMeshPending.clear();
+      faceMeshWorker = null;
+    };
+  } catch (err) {
+    console.warn('Face worker unavailable; using main-thread fallback', err);
+    faceMeshWorker = null;
+  }
+  return faceMeshWorker;
+}
+
+function meshBlocksOnWorker(payload) {
+  const worker = getFaceMeshWorker();
+  if (!worker) return Promise.reject(new Error('Face worker unavailable'));
+  const id = faceMeshRequestId++;
+  return new Promise((resolve, reject) => {
+    faceMeshPending.set(id, { resolve, reject });
+    worker.postMessage({ ...payload, id, type: 'mesh' });
+  });
+}
+
 function yieldToMainThread() {
   // A normal-priority macrotask, not scheduler.yield(): this builder runs in a
   // requestIdleCallback, and inheriting idle priority for continuations made
@@ -4032,9 +4072,8 @@ async function buildLazyUploadSection(state, sec) {
     const neighborDone = performance.now();
 
     let skipped = 0;
-    sliceLast = performance.now();
+    const emittable = [];
     for (const info of infos) {
-      if (state.cancelled || lazyUpload !== state) { materialBuckets.clear(); return null; }
       const key = `${info.pos.x},${info.pos.y},${info.pos.z}`;
       if (opaquePositions.has(key) && !blockEntityModels[info.id.replace('minecraft:', '')]) {
         let buried = true;
@@ -4043,11 +4082,71 @@ async function buildLazyUploadSection(state, sec) {
         }
         if (buried) { skipped++; continue; }
       }
-      try {
-        await collectBlockFaces(info, opaquePositions, fluidPositions, blockInfo);
-      } catch (err) {
-        showError(`Failed to place ${info.id}: ${err?.message || err}`);
+      emittable.push(info);
+    }
+
+    // Plain JSON-model blocks are emitted by the dedicated face worker. Blocks
+    // with shader/block-entity extras stay on the main path for exact visuals.
+    const canUseFaceWorker = (info) => {
+      const clean = info.id.replace('minecraft:', '');
+      return !blockEntityModels[clean] && !blockProperties[clean]?.shader;
+    };
+    let workerRan = false;
+    let mainInfos = emittable;
+    if (emittable.length && getFaceMeshWorker()) {
+      const workerInfos = emittable.filter(canUseFaceWorker);
+      mainInfos = emittable.filter((info) => !canUseFaceWorker(info));
+      if (workerInfos.length) {
+        try {
+          const models = [], modelIds = new Map(), blocks = [];
+          const toWorker = [];
+          for (const info of workerInfos) {
+            let mi = modelIds.get(info.entries);
+            if (mi === undefined) { mi = models.length; modelIds.set(info.entries, mi); models.push(info.entries); }
+            const fluidKind = lazyFluidKind(info);
+            toWorker.push({
+              id: info.id, pos: [info.pos.x, info.pos.y, info.pos.z], properties: info.properties,
+              blockKey: `${info.pos.x},${info.pos.y},${info.pos.z}`, model: mi,
+              translucent: isTranslucentBlock(info.id), fluidKind,
+              cutout: isCutoutBlock(info.id), selfCulling: isSelfCullingBlock(info.id),
+            });
+          }
+          const ids = [];
+          for (const [key, info] of blockInfo) ids.push([key, info.id]);
+          const workerStart = performance.now();
+          const response = await meshBlocksOnWorker({
+            models, blocks: toWorker, opaqueKeys: [...opaquePositions],
+            fluidKinds: [...fluidPositions], ids,
+          });
+          if (state.cancelled || lazyUpload !== state) { materialBuckets.clear(); return null; }
+          let workerFaceCount = 0;
+          for (const b of response.buckets) {
+            const tintIndex = b.tintIndex === -1 ? undefined : b.tintIndex;
+            const material = getBlockMaterial(b.texPath, tintIndex, b.translucent, b.flat);
+            if (b.noDedup) material.userData.noFaceDedup = true;
+            const bucket = getBucket(material);
+            for (const face of b.faces) bucket.faces.push(face);
+            workerFaceCount += b.faces.length;
+          }
+          state.faceWorkerJobs = (state.faceWorkerJobs || 0) + 1;
+          state.faceWorkerFaces = (state.faceWorkerFaces || 0) + workerFaceCount;
+          state.faceWorkerMs = (state.faceWorkerMs || 0) + (performance.now() - workerStart);
+          workerRan = true;
+        } catch (err) {
+          console.warn('Face worker failed; building this section on the main thread', err);
+          state.faceWorkerFallbacks = (state.faceWorkerFallbacks || 0) + 1;
+          for (const info of workerInfos) mainInfos.push(info);
+        }
       }
+    }
+    if (state.cancelled || lazyUpload !== state) { materialBuckets.clear(); return null; }
+    sliceLast = performance.now();
+    // Only shader/block-entity fallback blocks when workerRan; all blocks when
+    // the worker was unavailable or failed.
+    for (const info of mainInfos) {
+      if (state.cancelled || lazyUpload !== state) { materialBuckets.clear(); return null; }
+      try { await collectBlockFaces(info, opaquePositions, fluidPositions, blockInfo); }
+      catch (err) { showError(`Failed to place ${info.id}: ${err?.message || err}`); }
       if (performance.now() - sliceLast >= LAZY_SLICE_BUDGET_MS) { await yieldToMainThread(); sliceLast = performance.now(); }
     }
     if (state.cancelled || lazyUpload !== state) { materialBuckets.clear(); return null; }
@@ -4128,6 +4227,10 @@ function updateLazyBuildInfo(state) {
     preloadMs: 0, initialMs: Math.round(state.initialMs || 0),
     phaseMs: state.phaseMs ? Object.fromEntries(Object.entries(state.phaseMs).map(([k, v]) => [k, Math.round(v)])) : null,
     recentTimings: state.recentTimings ? state.recentTimings.slice(-20) : null,
+    faceWorkerJobs: state.faceWorkerJobs || 0,
+    faceWorkerFaces: state.faceWorkerFaces || 0,
+    faceWorkerMs: Math.round(state.faceWorkerMs || 0),
+    faceWorkerFallbacks: state.faceWorkerFallbacks || 0,
     meshCount: state.meshCount, faceCount: state.faceCount,
     complete: state.indexed
       ? state.builtSections >= state.sections.size && state.columnsLoaded >= state.columns.size

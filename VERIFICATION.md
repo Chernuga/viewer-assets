@@ -165,6 +165,13 @@ Reference capture is **not yet accepted**: the client window was moved offscreen
 - **coordinate/fallback regressions:** standard r0 and r.-5 regions report `indexed=true, regionWorker=true`; rich nonstandard test file still uses legacy full-parse lazy path (1,298 blocks, 31 meshes, 2,023 faces); mismatched filename-coordinate guard remains; clearing uploads/releasing reader and switching regions produced no worker error.
 - **diagnostics:** `__lastBuildInfo.phaseMs`, `recentTimings`, `infoSync/infoAsync`, `window.__renderFrameStats` and `__regionUploadInfo().regionWorker` are available for profiling. These are diagnostic only and do not affect rendering.
 
+## Face meshing worker (2026-12-24)
+
+- **worker meshing active:** `viewer/face-worker.js` imported the shared pure face math with Three math helpers; after fixing missing `_qn`/`_qc*`/`AXIS_*` worker globals, r0 produced `faceWorkerJobs=25, faceWorkerFaces=17,840, faceWorkerFallbacks=0`; real r.-5 produced `faceWorkerJobs=15, faceWorkerFaces=18,207, faceWorkerFallbacks=0` in a 3-second sample, then `47 jobs / 51,208 faces / 1,765 ms / 0 fallbacks` in the final 5-second sample. Console logs were empty and a screenshot (`faceworker-r5.png`) showed terrain, trees, water and village matching the prior appearance.
+- **face worker parity:** worker input deduplicates models by object identity and sends block id/pos/properties/model index/flags; worker runs the copied `collectElementFaces` with culling skip sets and outputs material descriptor buckets `(texPath, tintIndex, translucent, flat, noDedup, faces)`. Main calls `getBlockMaterial`, feeds buckets into existing `flushBuckets` (dedupe, OIT, batching); shader/block-entity blocks stay main-thread; worker exceptions fall back per section. r0 final short sample: ready ~0.69 s, 25 built sections after 1.5 s, no long tasks, no error overlay.
+- **final r.-5 5-second sample with face worker:** ready 1.99 s, 47 built sections / 99 loaded sections / 16 of 85 columns / 512,385 blocks; `phaseMs` info 929, neighbor 278, emit 2,143 (overlaps worker RTT), flush 415; long tasks 5 (max 186 ms — one non-render task; renderFrameStats showed no >12 ms render after the first 1.6 s); early render upload spikes 61/34/47/66 ms. Compared with the prior no-face-worker 5 s sample (24 built, 8 long tasks max 94 ms), worker meshing roughly doubled streamed throughput while maintaining responsiveness.
+- **fallback:** existing `collectBlockFaces` path remains for `window.__faceWorker=false`, unsupported block-entity/shader blocks, and worker failure. Diagnostics: `__lastBuildInfo.faceWorkerJobs`, `faceWorkerFaces`, `faceWorkerMs`, `faceWorkerFallbacks`.
+
 ## Not yet verified
 
 - Pixel diff against real client screenshots.

@@ -657,14 +657,15 @@ or the worker script fails, `uploadedRegion.reader.localFallback` uses the
 original `viewer/mca.js` functions on the main thread.
 
 Geometry still needs the Three.js material/texture registry on the main
-thread, so face emission is cooperative instead of a second raw worker:
+thread; ordinary JSON-model faces now run in the dedicated face worker below,
+and model resolution plus shader/block-entity fallback remain cooperative:
 
 - distinct block model specs for a section are preseeded together (cold JSON
   fetches stay parallel);
 - cached base keys and position-hash model-variant keys are resolved
   synchronously, avoiding thousands of per-block Promise hops;
-- visible block info, one-block neighbour info and face emission run in
-  <=5 ms turns with `setTimeout(0)` yields (normal-priority continuations);
+- visible block info, one-block neighbour info and fallback face emission run
+  in <=5 ms turns with `setTimeout(0)` yields (normal-priority continuations);
   column-map merge yields every 2,048 blocks when over 4 ms. `yieldToMainThread`
   deliberately avoids `scheduler.yield()` inside requestIdleCallback because
   idle-priority continuations waited ~80 ms each in the benchmark;
@@ -695,6 +696,39 @@ Measured on the real `r.-5.0.mca` stream in headless Edge:
   the 5 s mark, ready in ~5.7 s cold or <1 s warm); the points are no 100 ms
   main-thread build bursts while the view stays responsive. A 1-second fresh
   r.0 sample had zero long tasks and reached 52 built sections after 3 s.
+
+### Face meshing worker
+
+`viewer/face-worker.js` now emits the geometry for ordinary JSON-model blocks
+(stone, dirt, grass, leaves, stairs, doors, fluids, etc. — everything without
+block-entity/shader extras). Main resolves the model entries once per state
+and sends them to the worker as a shared model table (no per-block model JSON
+duplication), plus compact block flags and neighbour opaque/fluid/id maps.
+The worker applies the same culling, rotations, UV-lock, face/tangent/bitangent
+math as `collectElementFaces`, and returns plain face records grouped by
+material descriptor. Main creates the Three.js materials lazily and feeds the
+records into the existing dedupe/flush/OIT/batching pipeline; block-entity and
+shader blocks still use the main-thread path. A worker failure automatically
+falls back per section, and `window.__faceWorker = false` forces the old path.
+
+Measured on the same `r.-5.0.mca` stream after 5 s (final diagnostics):
+
+```text
+face-worker jobs:           47 sections
+faces emitted off-main:     51,208
+worker round-trip totals:   1,765 ms
+fallbacks:                  0
+main reply tasks:           5 over 50 ms (max 186 ms)
+early render uploads:       61, 34, 47, 66 ms (first few frames)
+```
+
+For comparison the same 5-second sample before the face worker had 24 built
+sections and 8 long tasks max 94 ms; with the face worker it reached 47 built
+sections in the 5-second sample, with 99 loaded sections / 16 columns /
+512,385 blocks. The worker takes the heavy per-element face loops away from
+the main thread while rendering continues. Remaining spikes in the first few
+frames are WebGL texture/buffer uploads from `renderer.render`, not NBT or
+face emission; they are recorded by `window.__renderFrameStats`.
 
 ### Memory reclamation measurements
 
