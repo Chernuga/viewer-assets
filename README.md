@@ -496,17 +496,19 @@ with freshly generated height textures and is stored in
 `voxelBuilderHeightMapResolution`.
 
 The **Render distance** slider selects 2-32 chunks manually (one chunk = 16
-blocks; the camera far plane is `chunks * 16`). Manual mode keeps the sky
-dome, sun, moon and stars inside the reduced far plane by scaling their
-appearance and adds linear horizon fog from 68% of the far plane. The fog
-colour is sampled from the current sky texture state/blend (and its
-brightness/saturation), so the cutoff fades into the sky instead of ending at
-a hard edge. **Render distance: Auto** is the default and restores the
-existing full 5000-block range with no atmospheric fog. Dragging the slider
-turns Auto off; the Auto button switches it back on. The manual chunk count
-and Auto flag persist in `voxelBuilderRenderDistance` and
-`voxelBuilderRenderDistanceAuto`; config defaults are
-`player.renderDistance` (12) and `player.renderDistanceAuto` (true).
+blocks; the camera far plane is `chunks * 16`). **Render distance: Auto** is
+the default and is now bounded too: **8 chunks on touch devices and 12 chunks
+on desktop**. The sky dome, sun, moon and stars are scaled to stay inside the
+reduced far plane. Dragging the slider turns Auto off; the Auto button switches
+it back on. The manual chunk count and Auto flag persist in
+`voxelBuilderRenderDistance` and `voxelBuilderRenderDistanceAuto`; config
+defaults are `player.renderDistance` (12) and `player.renderDistanceAuto`
+(true).
+
+**Fog is removed everywhere.** Manual and Auto distances do not add horizon
+fog; `scene.fog` stays null, the custom Minecraft block/sky shaders get zero
+fog alpha and very distant fog ramps, and the OIT overlay uses an unreachable
+fog ramp. Fluid modes keep only their background tint/underwater bitmap.
 
 The **Time of day** slider chooses a fixed 24-hour time from 00:00 through
 23:59. The clock offset is derived from the configured
@@ -527,7 +529,12 @@ far-plane values for diagnostics.
 normal viewer. The file is read and decompressed locally in the browser; it is
 never sent to the server. The reader is `viewer/mca.js`:
 
-- reads the 32x32 Anvil region location table and up to 1024 chunk payloads;
+- at upload start reads only the 8 KiB Anvil location table (the 32x32 chunk
+  coordinate index); it does **not** decompress or decode any chunk NBT or
+  block until a column is requested for the visible view/collision coverage;
+- `indexRegionFile()` returns the location table and `readIndexedRegionChunk()`
+  inflates/decodes one 16x16 column on demand; standard region filenames give
+  the chunk coordinates, and a mismatch with NBT xPos/zPos is rejected;
 - supports chunk compression 1 (gzip), 2 (zlib) and 3 (uncompressed);
 - reads 26.3's palette forms (bare IDs, `{"": id}` for a simple entry in a
   mixed palette, `{id, properties}`) as well as older
@@ -547,15 +554,14 @@ The upload replaces the commands as the build source and automatically
 teleports the player to the centre of the uploaded bounds, above its top
 surface, looking downward. **Build upload** rebuilds the same region;
 **Use commands** clears it and rebuilds the textarea contents. The status line
-shows the file name, readable chunk count and non-air block count (and skipped
-chunks/warnings when present). Regions over **1,000,000 non-air blocks** stop
-at the guard with a yellow warning and a **Load anyway** button. Load anyway
-re-parses the retained file with no block cap and builds it; this can freeze or
-crash the tab because the current viewer builds every listed block as visual
-geometry. The final status appends `loaded anyway` when that path was used.
-Uploaded regions are not persisted across page reloads;
-they remain available across render-distance/time setting changes and Refresh
-SHA while the tab stays open.
+shows the file name, columns read, loaded blocks and built/loaded sections.
+Standard `r.X.Z.mca` uploads use the indexed lazy path and no longer need the
+old 1,000,000-block prompt (nothing is fully parsed or built up front).
+Non-matching filenames and `window.__mcaLazy = false` keep the legacy
+full-parse fallback, including its `Load anyway` guard for over-limit files.
+Uploaded regions are not persisted across page reloads; the indexed source
+buffer remains available for reloading columns across render-distance/time
+setting changes and Refresh SHA while the tab stays open.
 `window.__regionUploadInfo()` returns the active upload summary for
 diagnostics, and `window.__regionUploadPending()` reports a waiting large
 upload.
@@ -591,55 +597,65 @@ were skipped.
 
 MCA uploads now finish the initial build after only a small working set:
 
-- region NBT parsing/grouping still covers the whole uploaded region; physics
-  and collision are now lazy: they are built per section with geometry, plus
-  collision-only metadata for the player's current 3x3 chunk columns. Startup
-  waits only for the player's own column; the surrounding collision coverage is
-  filled on idle callbacks and follows the player column;
+- **startup reads coordinates only.** The region location table supplies 85
+  column coordinates for the r.-5.0.mca example; initial ready reads one spawn
+  column plus a few visible columns (4/85 columns, 126,342 of 2,770,298 blocks
+  in the measured upload), not the whole region;
+- **columns are decoded on demand.** `loadIndexedLazyColumn()` inflates and
+  parses one 16x16 column, groups its non-air blocks into 16³ sections and
+  adds only those to `state.sections`. Geometry is then built only for
+  sections intersecting the current camera frustum;
+- **physics/collision are lazy too.** They are registered per loaded section;
+  collision-only metadata covers the player's 3x3 columns. Startup waits only
+  for the player's own column; the surrounding collision coverage is filled on
+  idle callbacks and follows the player column;
+- **outside the render distance is unloaded.** A column more than
+  `activeRenderDistanceChunks()` from the player's column is evicted:
+  its geometry ranges are removed/compacted from BatchedMesh pools, transparent
+  meshes are removed and disposed, occlusion is reset, OIT face batches are
+  pruned, physics/collision maps and decoded block/section entries are deleted.
+  Evicted columns are decoded again if the camera/player later comes back;
 - the upload spawn position and downward look angle are applied first, then
-  only the nine nearest sections that actually intersect that camera frustum
-  are built before the viewer becomes ready;
-- the status line shows `built / total sections` and `waiting for view`; the
-  remaining sections stay unbuilt, with no geometry or GPU buffers allocated;
-- once per idle callback, the scheduler picks the nearest unbuilt section that
-  intersects the current camera frustum. There is no nearby-column build that
-  runs outside the view: sections behind the camera or above/below its current
-  view stay unbuilt until the camera actually sees them. Rotate or move toward
-  new terrain and those sections start loading;
-- each section resolves its one-block neighbour shell from the uploaded block
-  data, so boundary faces are culled correctly even before neighbouring
-  sections have meshes;
-- the normal render-distance far plane/frustum limits what can become visible
-  and therefore what lazy loading requests. On a phone, set a manual render
-  distance to bound the working set;
+  only the nearest visible sections are built before the viewer becomes ready;
+- once per idle callback, the scheduler picks the nearest visible unbuilt
+  section, or decodes the nearest visible unloaded column. There is no
+  nearby-column geometry build outside the view; collision coverage is the
+  only deliberate non-visible read and stays within one column around the player;
 - newly appended sections reset occlusion visibility and wait one frame for a
   fresh depth buffer before querying, avoiding false hiding of new geometry.
-- collision coverage is independent of visibility: nearby collision columns are
-  prepared even when geometry is outside the frustum, so walking backward does
-  not drop the player through invisible terrain.
 
 `Build upload` discards the lazy state and starts from the initial footprint;
-`Use commands` waits for an in-flight section build and switches back to the
-textarea builder. The previous full-build path remains available as a
-diagnostic by setting `window.__mcaLazy = false` before uploading.
-`window.__regionUploadInfo()` now includes `lazy`, `builtSections`,
-`totalSections`, `waitingSections` and `building`; `window.__lastBuildInfo`
-reports `mode: mca-lazy-builder`, `parseMs`, `collisionMs`,
-`collisionSections`, `totalMs` and section counts. On the reference
-516,002-block region the initial upload returned in about 2.1-2.8 s including
-MCA parsing, with 9 of 501 sections built.
+`Use commands` waits for an in-flight section build/collision coverage and
+switches back to the textarea builder. `window.__regionUploadInfo()` includes
+`indexed`, `columnsTotal`, `columnsRead`, `columnsWithBlocks`, loaded blocks,
+built/loaded sections and laziness. `window.__lastBuildInfo` reports
+`mode: mca-indexed-lazy-builder`, `parseMs`, `collisionMs`, `collisionSections`,
+`columnsRead`, `totalMs` and section counts.
 
-Profiling the larger r.-5.0.mca (2,770,298 non-air blocks, 777 sections) after a
-fresh reload showed the old eager physics pass dominating: 9.5 s collision
-preload plus 3.2 s parsing and 2.6 s geometry before the first frame (17.3 s
-total to ready). After building collision per used section, only the player's
-own column is built synchronously: first-ready time fell to 5.7 s, of which
-3.3 s is still the full-region MCA parse and 0.27 s is collision (0.38 s
-initial geometry for ten visible sections). The surrounding 3x3 collision
-coverage and remaining visible sections continue on idle callbacks (after 3 s:
-68 built sections and 143 collision-covered sections). The remaining
-region-reading cost is the next optimization target; only geometry and
-collision are lazy today.
+Profiled on `r.-5.0.mca` (2,770,298 blocks, 85 columns, 777 sections) after a
+fresh reload. Before this work, the eager path took 17.3 s to first frame
+(3.2 s full parse, 9.5 s collision preload, 2.6 s geometry). With per-section
+collision but still full-region reading it was 5.7 s, with 3.3 s parsing left.
+The final indexed path first became ready in **2.2 s cold**, with `parseMs=0`
+(no NBT decode at index time), `columnsRead=4`, `collisionMs=781 ms` and
+`initialMs=2060 ms`; a warm upload was ~0.7-1.5 s. The biggest cold-start
+improvement besides removing the parse was resolving distinct blockstate JSON
+keys in parallel (serial awaits had taken 7.3 s for 17 collision sections).
+After 5 s on the touch path with Auto=8 the same region had read 19/85 columns,
+608,612 blocks and built 54 visible sections with no error overlay.
+
+### Memory reclamation measurements
+
+On the flat `r.0.0.mca` region with Auto=12 the loaded state was 217 columns,
+195,111 blocks, 186 built sections, 110 batches / 1,005 logical ranges and
+`renderer.info.memory.geometries=113`, drawing 113 calls / 257,104 triangles.
+Setting Render distance to 2 chunks (far 32) evicted out-of-range columns in
+one pass: 15 columns, 15,360 blocks, 11 built sections, 8 batches / 55 ranges,
+`memory.geometries=11`, 10 draw calls / 29,154 triangles. Widening again to 8
+chunks reloaded columns from the retained region index: 107 columns, 104
+loaded/100 built sections and a correct rendered screenshot with no error
+overlay. This confirms eviction returns decoded, physics and GPU-pool memory,
+not merely toggles visibility.
 
 ## Creative movement
 

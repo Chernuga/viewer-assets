@@ -246,6 +246,62 @@ async function inflateChunk(compression, payload) {
 }
 
 /**
+ * Read only the 8 KiB region header. No chunk NBT is decompressed here.
+ * @param {ArrayBuffer|Uint8Array} input
+ * @param {{regionX?: number, regionZ?: number}} [options]
+ */
+export function indexRegionFile(input, options = {}) {
+  const bytes = toUint8Array(input);
+  if (bytes.byteLength < 8192) throw new McaFileError('This is too small to be a region (.mca) file', 'header');
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const entries = [];
+  const warnings = [];
+  for (let slot = 0; slot < 1024; slot++) {
+    const location = view.getUint32(slot * 4, false);
+    if (!location) continue;
+    const offsetSectors = location >>> 8;
+    const sectorCount = location & 255;
+    if (!offsetSectors || !sectorCount) { warnings.push(`Chunk slot ${slot}: empty location entry`); continue; }
+    const start = offsetSectors * 4096;
+    if (start + 5 > bytes.byteLength) { warnings.push(`Chunk slot ${slot}: location outside file`); continue; }
+    const length = view.getUint32(start, false);
+    if (length < 1 || start + 4 + length > bytes.byteLength) {
+      warnings.push(`Chunk slot ${slot}: invalid chunk length ${length}`);
+      continue;
+    }
+    entries.push({ slot, start, length, compression: bytes[start + 4] });
+  }
+  const regionX = Number.isFinite(options.regionX) ? options.regionX : 0;
+  const regionZ = Number.isFinite(options.regionZ) ? options.regionZ : 0;
+  return { bytes, entries, warnings, regionX, regionZ };
+}
+
+/**
+ * Decompress and decode one indexed chunk column. Coordinates in the index are
+ * derived from the region filename; the returned xPos/zPos are the NBT values.
+ * @param {ReturnType<typeof indexRegionFile>} reader
+ * @param {{slot:number,start:number,length:number,compression:number}|number} target
+ */
+export async function readIndexedRegionChunk(reader, target) {
+  const entry = typeof target === 'number' ? reader.entries.find((e) => e.slot === target) : target;
+  if (!entry) throw new McaFileError('Region chunk slot is not in the index', 'header');
+  const bytes = reader.bytes;
+  const raw = await inflateChunk(entry.compression, bytes.subarray(entry.start + 5, entry.start + 4 + entry.length));
+  const chunk = parseNbt(raw);
+  const sectionsList = chunk.sections ?? chunk.Level?.sections ?? chunk.Level?.Sections;
+  if (!Array.isArray(sectionsList)) return { xPos: NaN, zPos: NaN, blocks: new Map(), bounds: null, warnings: [`Chunk slot ${entry.slot}: no block-state sections`] };
+  const xPos = Number.isFinite(chunk.xPos) ? chunk.xPos : reader.regionX * 32 + (entry.slot & 31);
+  const zPos = Number.isFinite(chunk.zPos) ? chunk.zPos : reader.regionZ * 32 + Math.floor(entry.slot / 32);
+  const blocks = new Map();
+  const bounds = { minX: Infinity, minY: Infinity, minZ: Infinity, maxX: -Infinity, maxY: -Infinity, maxZ: -Infinity };
+  for (const section of sectionsList) {
+    if (!section || typeof section !== 'object') continue;
+    readSectionBlocks(section, xPos, zPos, blocks, bounds);
+  }
+  return { xPos, zPos, blocks, bounds: blocks.size ? bounds : null, warnings: [] };
+}
+
+/**
  * Read all populated chunks in one Java region file.
  *
  * @param {ArrayBuffer|Uint8Array} input bytes of a .mca file
