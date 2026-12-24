@@ -730,6 +730,36 @@ the main thread while rendering continues. Remaining spikes in the first few
 frames are WebGL texture/buffer uploads from `renderer.render`, not NBT or
 face emission; they are recorded by `window.__renderFrameStats`.
 
+### Deferring fully buried sections
+
+The lazy scheduler now keeps a coarse solid-surface map per loaded 16x16
+column: while merging a decoded column, the topmost block with a solid
+collision box per x/z cell is recorded (liquids, air, leaves, glass, slabs,
+stairs, doors, plants, block entities, etc. are not occluders). For an unbuilt
+section, the minimum cover across every loaded column in the surrounding 3x3
+chunk-column neighbourhood is compared with the section's top:
+
+- if the camera is above that cover and the whole section lies under it, the
+  section is **deferred** rather than meshed; its blocks/physics memory stays
+  loaded, so becoming visible costs no MCA re-read;
+- a loaded lower neighbour (a cliff/valley exposing a side) lowers the cover
+  and immediately makes the section eligible, so visible cliff faces are not
+  removed;
+- descending below the cover reveals all deferred sections again. This is a
+  scheduling rule, not geometry/voxel deletion;
+- `__lastBuildInfo.buriedSectionsDeferred` and `window.__lazyCoverageInfo()`
+  report the per-column cover heights, unbuilt and deferred section counts.
+
+Measured on r.-5 at 5 s after upload: 25 columns / 207 loaded sections /
+739,668 blocks, but only **32 sections built** (164 of the 190 unbuilt sections
+deferred) versus 47 built before this change when only 144 sections/16 columns
+were loaded. Later when 72 columns / 662 sections / 2,358,363 blocks were
+loaded, only 125 sections were built and **470 were deferred**. Teleporting
+the player down to y=30 (below the cover) made `buriedSectionsDeferred=0`; the
+scheduler then built 21 more underground sections in 3.5 s. The normal spawn
+screenshot still showed complete terrain, trees, water and village with no
+error overlay.
+
 ### Memory reclamation measurements
 
 On the flat `r.0.0.mca` region with Auto=12 the loaded state was 217 columns,

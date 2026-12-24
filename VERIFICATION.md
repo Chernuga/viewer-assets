@@ -179,6 +179,12 @@ Reference capture is **not yet accepted**: the client window was moved offscreen
 - tested calling `renderer.initTexture(loadedTex)` immediately in the texture onload callback: moved work into async load callbacks but long tasks remained (max 257 ms) and render spikes were 69/37/50/79 ms; reverted.
 - conclusion: face emission + MCA decoding are complete off-main; remaining GPU upload smoothing needs a different architecture (e.g. smaller/ring-buffer upload batches or renderer-side texture residency control), not simple yielding or per-texture pre-upload.
 
+## Buried-section surface-cover deferral (2026-12-24)
+
+- **cover map validation:** `window.__lazyCoverageInfo()` on r.-5 after 3 s showed loaded columns with `minTopSurface` values 44-64 (player camera y≈79.1), all `hasSolidSurface=true`; 69 unbuilt sections initially had no complete 3x3 neighbourhood so deferred count was 0. After using all loaded columns in the 3x3 cover check (unloaded neighbours cannot lower cover; loaded lower neighbours/cliffs do lower it), the same stream reported `columnsRead=25`, loaded sections=207, blocks=739,668, `unbuilt=190`, `buried=164`, and `built=32` after 5 s. Before this change the face-worker sample at 5 s had 47 built from only 144 loaded/16 columns; the normal spawn screenshot after deferral (`buried-r5.png`) still showed all terrain, trees, water, village, no error overlay.
+- **deferral updates dynamically:** with 72 columns / 662 loaded sections / 2,358,363 blocks, `__lastBuildInfo` was `sections=125` built and `buriedSectionsDeferred=470`. Teleporting the flying player from y=77.5 to y=30 (camera below cover) after 3.5 s gave `sections=146`, `buriedSectionsDeferred=0`, `__lazyCoverageInfo().buried=0`, no error overlay; the scheduler started building formerly hidden underground sections. No block/physics/collision state was deleted by deferral.
+- **classification:** occluder cache is per clean block id; liquid, air, leaves, transparent, glass, ice, slabs/stairs/fences/doors/plants/block entities etc. return false; solid terrain (`collisionBoxes>0`, `class` Block/GrassBlock/SandBlock/etc.) returns true. Columns are reinitialized per load; `minTopSurface` is cached after merging. `__lastBuildInfo.buriedSectionsDeferred` and `window.__lazyCoverageInfo()` are diagnostics.
+
 ## Not yet verified
 
 - Pixel diff against real client screenshots.

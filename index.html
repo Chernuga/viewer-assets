@@ -3874,6 +3874,47 @@ function lazyFluidKind(info) {
   return info.id.includes('lava') ? 'lava' : 'water';
 }
 
+// Coarse, conservative height map for deferring unbuilt terrain that is fully
+// covered by solid blocks. Leaves, glass, liquids, slabs, stairs, plants, etc.
+// are not occluders, so transparent/surface-visible geometry is never hidden.
+const lazyOccluderCache = new Map();
+function lazySpecIsOccludingSurface(spec) {
+  const br = spec.indexOf('['), brace = spec.indexOf('{');
+  let end = spec.length;
+  if (br >= 0) end = Math.min(end, br);
+  if (brace >= 0) end = Math.min(end, brace);
+  const clean = spec.substring(0, end).replace(/^minecraft:/, '');
+  const cached = lazyOccluderCache.get(clean);
+  if (cached !== undefined) return cached;
+  const props = blockProperties[clean];
+  if (!props || props.air || props.liquid || props.blockEntity || !(props.collisionBoxes > 0)) {
+    lazyOccluderCache.set(clean, false); return false;
+  }
+  const cls = props.class || '';
+  const occluding = !/Air|Liquid|Leaves|Transparent|Glass|Ice|SnowLayer|Carpet|Slab|Stair|Wall|Fence|Door|TrapDoor|Trapdoor|Gate|Button|PressurePlate|Flower|Sapling|Bush|Plant|Crop|Stem|Grass|Fern|Vine|Coral|Kelp|Seagrass|Mushroom|Bamboo|Cactus|SugarCane|Torch|Lantern|Chain|Sign|Banner|Bed|Anvil|Bell|Chest|Barrel|Hopper|Cauldron|Composter|Lectern|Jukebox|NoteBlock|Piston|Dispenser|Dropper|Furnace|Smoker|BrewingStand|Enchanting|EnderChest|Beacon|Conduit|DecoratedPot|Bookshelf|Sculk|Daylight|Comparator|Repeater|Observer|Target|Rail|Ladder|Web|Candle|Cake|Pickle|TurtleEgg|Frogspawn|Cocoa|Tripwire|Tnt/.test(cls);
+  lazyOccluderCache.set(clean, occluding);
+  return occluding;
+}
+
+function lazySectionBuriedBelowCover(state, sec) {
+  if (!state.indexed) return false;
+  let cover = Infinity;
+  // Use every loaded column in the 3x3 neighbourhood. An unloaded neighbour
+  // cannot lower the cover below what the loaded columns show; a loaded lower
+  // neighbour (cliff/valley) does lower it and re-exposes these sections.
+  for (let dz = -1; dz <= 1; dz++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const col = state.columns.get(`${sec.cx + dx},${sec.cz + dz}`);
+      if (!col || !col.loaded) continue;
+      if (!col.hasSolidSurface) return false;
+      if (col.minTopSurface < cover) cover = col.minTopSurface;
+    }
+  }
+  if (!Number.isFinite(cover) || cover <= -30000) return false;
+  if (camera.position.y <= cover + 1) return false; // player is inside/below terrain: reveal caves
+  return (sec.cy + 1) * WORLD_CHUNK_SIZE <= cover;
+}
+
 // Physics/collision metadata is needed only around the player. It is built per
 // 16^3 section in the same idle work as geometry and for the 3x3 columns the
 // player is standing in; we no longer walk every uploaded block at startup.
@@ -4205,6 +4246,7 @@ function findLazyNextSection(state) {
   for (const sec of state.sections.values()) {
     if (sec.built) continue;
     if (!_lazyFrustum.intersectsBox(sec.box)) continue;
+    if (lazySectionBuriedBelowCover(state, sec)) continue;
     const dx = sec.cx * WORLD_CHUNK_SIZE + 8 - camera.position.x;
     const dy = sec.cy * WORLD_CHUNK_SIZE + 8 - camera.position.y;
     const dz = sec.cz * WORLD_CHUNK_SIZE + 8 - camera.position.z;
@@ -4215,6 +4257,12 @@ function findLazyNextSection(state) {
 }
 
 function updateLazyBuildInfo(state) {
+  let buriedDeferred = 0;
+  if (state.indexed) {
+    for (const sec of state.sections.values()) {
+      if (!sec.built && lazySectionBuriedBelowCover(state, sec)) buriedDeferred++;
+    }
+  }
   window.__lastBuildInfo = {
     mode: state.indexed ? 'mca-indexed-lazy-builder' : 'mca-lazy-builder',
     blocks: state.totalBlocks, sections: state.builtSections, totalSections: state.sections.size,
@@ -4231,6 +4279,7 @@ function updateLazyBuildInfo(state) {
     faceWorkerFaces: state.faceWorkerFaces || 0,
     faceWorkerMs: Math.round(state.faceWorkerMs || 0),
     faceWorkerFallbacks: state.faceWorkerFallbacks || 0,
+    buriedSectionsDeferred: buriedDeferred,
     meshCount: state.meshCount, faceCount: state.faceCount,
     complete: state.indexed
       ? state.builtSections >= state.sections.size && state.columnsLoaded >= state.columns.size
@@ -4462,6 +4511,8 @@ async function loadIndexedLazyColumn(state, col) {
     state.columnsLoaded++;
     let added = 0;
     let mergeLast = performance.now();
+    const topSurface = new Int16Array(256).fill(-32768);
+    col.topSurface = topSurface;
     for (const [key, spec] of data.blocks) {
       state.blocks.set(key, spec);
       const p = lazyParsePosition(key);
@@ -4481,6 +4532,10 @@ async function loadIndexedLazyColumn(state, col) {
         col.sectionKeys.push(secKey);
       }
       sec.blockKeys.push(key);
+      if (lazySpecIsOccludingSurface(spec)) {
+        const ti = (p.x & 15) | ((p.z & 15) << 4);
+        if (p.y > topSurface[ti]) topSurface[ti] = p.y;
+      }
       added++;
       if ((added & 2047) === 0 && performance.now() - mergeLast >= 4) {
         await yieldToMainThread();
@@ -4508,6 +4563,10 @@ async function loadIndexedLazyColumn(state, col) {
     col.loaded = true;
     col.loading = false;
     col.blocksCount = added;
+    let minTop = Infinity;
+    for (let ti = 0; ti < 256; ti++) if (topSurface[ti] < minTop) minTop = topSurface[ti];
+    col.minTopSurface = minTop;
+    col.hasSolidSurface = minTop > -30000;
     return added;
   } catch (err) {
     col.loading = false;
@@ -9379,6 +9438,19 @@ window.__regionUploadPending = () => pendingLargeUpload ? {
   name: pendingLargeUpload.name, size: pendingLargeUpload.size,
   limit: getRegionBlockLimit(),
 } : null;
+window.__lazyCoverageInfo = () => {
+  const state = lazyUpload;
+  if (!state || !state.indexed) return null;
+  const cols = [...state.columns.values()].filter((c) => c.loaded)
+    .map((c) => ({ cx: c.cx, cz: c.cz, minTop: c.minTopSurface, solid: c.hasSolidSurface }));
+  let buried = 0, unbuilt = 0;
+  for (const sec of state.sections.values()) {
+    if (sec.built) continue;
+    unbuilt++;
+    if (lazySectionBuriedBelowCover(state, sec)) buried++;
+  }
+  return { cameraY: camera.position.y, loadedColumns: cols.length, columns: cols, unbuilt, buried };
+};
 window.__occludedChunkKeys = () => [...occQueries]
   .filter(([, rec]) => rec.occluded).map(([key]) => key);
 window.__celestialState = () => ({
