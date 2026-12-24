@@ -185,6 +185,12 @@ Reference capture is **not yet accepted**: the client window was moved offscreen
 - **deferral updates dynamically:** with 72 columns / 662 loaded sections / 2,358,363 blocks, `__lastBuildInfo` was `sections=125` built and `buriedSectionsDeferred=470`. Teleporting the flying player from y=77.5 to y=30 (camera below cover) after 3.5 s gave `sections=146`, `buriedSectionsDeferred=0`, `__lazyCoverageInfo().buried=0`, no error overlay; the scheduler started building formerly hidden underground sections. No block/physics/collision state was deleted by deferral.
 - **classification:** occluder cache is per clean block id; liquid, air, leaves, transparent, glass, ice, slabs/stairs/fences/doors/plants/block entities etc. return false; solid terrain (`collisionBoxes>0`, `class` Block/GrassBlock/SandBlock/etc.) returns true. Columns are reinitialized per load; `minTopSurface` is cached after merging. `__lastBuildInfo.buriedSectionsDeferred` and `window.__lazyCoverageInfo()` are diagnostics.
 
+## Texture mipmaps (2026-12-24)
+
+- implemented `render.mipmaps` default true: `tex.magFilter=NearestFilter`, `tex.minFilter=NearestMipmapLinearFilter`, `tex.generateMipmaps=true`; animated frame strips detected via `image.height > image.width && height % width === 0` switch back to `NearestFilter` with mipmaps false; leaf cutout materials use `alphaTest=0.25` when mipmaps are enabled. Disable with `render.mipmaps:false` or `window.__mipmaps=false` before first texture load. Verified via `window.__textureFiltering()` after reloading r.-5: `enabled:true, mipmapped:25, animatedExcluded:5, maxAnisotropy:16`, no error overlay/logs.
+- visual check: screenshot after alphaTest adjustment (`mipmap-r5b.png`) shows full trees/terrain with no obvious holes; before adjustment (`mipmap-r5.png`) mipmapped leaves looked noticeably sparser so the lower alpha threshold was added. Headless render remained at the 60 FPS cap and streaming still deferred buried sections; phone GPU fill-rate benefit is expected (fewer texels/filter work and lower texture cache pressure) but not yet measured on the physical device.
+- no changes to texture atlas/layout: 16x16 block tiles get full mip chains; animated strips remain unfiltered. This is a rendering-quality/fill-rate optimization, independent of MCA/face workers and section deferral/eviction.
+
 ## Not yet verified
 
 - Pixel diff against real client screenshots.

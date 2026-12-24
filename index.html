@@ -380,6 +380,7 @@ const CONFIG_DEFAULTS = {
   render: {
     dedupeCoincidentFaces: true,
     concurrency: 12,
+    mipmaps: true,
     heightMap: false,
     reflections: false,
     reflectionStrength: 0.5,
@@ -663,6 +664,10 @@ let lazyUpload = null;
 let lazyUploadGeneration = 0;
 
 const textureCache = new Map();
+const textureMipmapStats = { enabled: true, mipmapped: 0, animatedExcluded: 0 };
+function textureMipmapsEnabled() {
+  return window.__mipmaps !== false && CONFIG?.render?.mipmaps !== false;
+}
 const HEIGHTMAP_STORAGE_KEY = 'voxelBuilderHeightMapsEnabled';
 const HEIGHT_RES_STORAGE_KEY = 'voxelBuilderHeightMapResolution';
 const HEIGHT_RES_OPTIONS = [16, 128, 256, 512];
@@ -1165,6 +1170,7 @@ function getTexture(texPath) {
   const cleanPath = texPath.replace('minecraft:', '');
   const url = `${ASSET_BASE}/textures/${cleanPath}.png`;
   if (textureCache.has(url)) return textureCache.get(url);
+  const mipmapsEnabled = textureMipmapsEnabled();
   const tex = new THREE.TextureLoader().load(url, (loadedTex) => {
     const image = loadedTex.image;
     if (!image || !image.width || !image.height) return;
@@ -1173,11 +1179,18 @@ function getTexture(texPath) {
     if (image.height > image.width && image.height % image.width === 0) {
       frameCount = image.height / image.width;
       loadedTex.repeat.set(1, 1 / frameCount);
+      // Animated textures are vertical frame strips; mip levels would average
+      // adjacent frames into each other. Keep them unfiltered/nearest.
+      loadedTex.generateMipmaps = false;
+      loadedTex.minFilter = THREE.NearestFilter;
+      textureMipmapStats.animatedExcluded++;
       loadedTex.userData = {
         ...(loadedTex.userData || {}),
         frameCount, currentFrame: 0, timer: 0, frameDuration: 0.1,
       };
       if (!animatedTextures.includes(loadedTex)) animatedTextures.push(loadedTex);
+    } else if (mipmapsEnabled) {
+      textureMipmapStats.mipmapped++;
     }
 
     try {
@@ -1190,7 +1203,9 @@ function getTexture(texPath) {
       console.warn('Reflection mask failed for', url, err);
     }
   }, undefined, (err) => { showError(`Texture missing: ${url}`); textureCache.set(url, magentaTex); });
-  tex.magFilter = THREE.NearestFilter; tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = mipmapsEnabled ? THREE.NearestMipmapLinearFilter : THREE.NearestFilter;
+  tex.generateMipmaps = mipmapsEnabled;
   tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
   textureCache.set(url, tex);
   return tex;
@@ -2226,10 +2241,13 @@ function getBlockMaterial(texPath, tintIndex, translucent, flat) {
 
   const texture = getTexture(texPath);
   const solidTranslucent = /glass|honey_block|slime_block|ice/.test(texPath);
+  // Mip levels average transparent/cutout texels. Keep the leaf silhouette full
+  // by using a slightly lower alpha threshold (Java's mipmap alpha bias idea).
+  const mipmapLeafCutout = textureMipmapsEnabled() && !translucent && /leaves$/.test(texPath);
   mat = new THREE.MeshLambertMaterial({
     map: texture,
     transparent: !!translucent,
-    alphaTest: translucent ? 0.0 : 0.5,
+    alphaTest: translucent ? 0.0 : (mipmapLeafCutout ? 0.25 : 0.5),
     side: flat ? THREE.DoubleSide : THREE.FrontSide,
     depthWrite: !translucent,
   });
@@ -9481,6 +9499,12 @@ window.__opaqueBatchStats = () => {
   };
 };
 window.__cameraMode = () => cameraMode;
+window.__textureFiltering = () => ({
+  ...textureMipmapStats,
+  enabled: textureMipmapsEnabled(),
+  minFilterMipmapLinear: THREE.NearestMipmapLinearFilter,
+  maxAnisotropy: renderer.capabilities.getMaxAnisotropy(),
+});
 window.__lookEngine = lookEngine;
 window.__mouseStats = mouseStats;
 window.__setElytraMode = setElytraMode;

@@ -760,6 +760,29 @@ scheduler then built 21 more underground sections in 3.5 s. The normal spawn
 screenshot still showed complete terrain, trees, water and village with no
 error overlay.
 
+### Texture mipmaps
+
+Block textures now use mipmaps by default (`render.mipmaps: true`, also
+disable with `window.__mipmaps = false` before textures first load):
+
+- magnification stays `NearestFilter` (crisp Minecraft-style nearby pixels);
+- minification uses `NearestMipmapLinearFilter` with `generateMipmaps = true`;
+- animated frame-strip textures (water/lava/fire etc.) are detected by image
+  aspect and explicitly stay `NearestFilter` with mipmaps disabled, preventing
+  adjacent animation frames from bleeding at lower mip levels;
+- cutout leaf materials use `alphaTest = 0.25` instead of 0.5 so averaged
+  alpha in distant mip levels does not erode the leaf silhouette;
+- `window.__textureFiltering()` reports enabled, mipmapped and animated-excluded
+  counts plus the renderer's max anisotropy.
+
+On the r.-5 textured stream the diagnostic reported 25 mipmapped block
+textures and 5 animated textures excluded; the rendered screenshot still
+showed complete trees/terrain and FPS stayed at the 60 Hz vsync cap in
+headless Edge. The benefit is primarily phone GPU fill-rate/memory-bandwidth
+reduction (mip levels reduce the texture working set and alias shimmer); I
+have not measured the physical phone yet. Mipmaps cost roughly one third more
+texture storage for the small 16x16 block tiles.
+
 ### Memory reclamation measurements
 
 On the flat `r.0.0.mca` region with Auto=12 the loaded state was 217 columns,
