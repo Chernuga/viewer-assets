@@ -172,6 +172,13 @@ Reference capture is **not yet accepted**: the client window was moved offscreen
 - **final r.-5 5-second sample with face worker:** ready 1.99 s, 47 built sections / 99 loaded sections / 16 of 85 columns / 512,385 blocks; `phaseMs` info 929, neighbor 278, emit 2,143 (overlaps worker RTT), flush 415; long tasks 5 (max 186 ms — one non-render task; renderFrameStats showed no >12 ms render after the first 1.6 s); early render upload spikes 61/34/47/66 ms. Compared with the prior no-face-worker 5 s sample (24 built, 8 long tasks max 94 ms), worker meshing roughly doubled streamed throughput while maintaining responsiveness.
 - **fallback:** existing `collectBlockFaces` path remains for `window.__faceWorker=false`, unsupported block-entity/shader blocks, and worker failure. Diagnostics: `__lastBuildInfo.faceWorkerJobs`, `faceWorkerFaces`, `faceWorkerMs`, `faceWorkerFallbacks`.
 
+### Follow-up GPU upload profiling (goal round 2)
+
+- reset `window.__renderFrameStats` immediately before upload (avoid counting the viewer's pre-existing command-world initialization): r.-5 face-worker stream over 5 s showed only two render frames over 12 ms: **44 ms at t=2426 and 53 ms at t=3505**; it reached 34 built sections / 14 columns / 414,739 blocks with 5 long tasks (max 100 ms). Later sections rendered under 12 ms. The residual spikes are first-use WebGL texture/buffer uploads, not NBT or face-generation CPU.
+- tested frame-spaced per-material cooperative flush (`flushBucketsCooperative`, one material bucket per requestAnimationFrame): only 26 built sections in 5 s, flush phase 4,373 ms, long tasks up to 263 ms and render >12 ms at 59/33/30/22 ms. Reverted; per-material rAF waiting hurt throughput and did not eliminate hitches.
+- tested calling `renderer.initTexture(loadedTex)` immediately in the texture onload callback: moved work into async load callbacks but long tasks remained (max 257 ms) and render spikes were 69/37/50/79 ms; reverted.
+- conclusion: face emission + MCA decoding are complete off-main; remaining GPU upload smoothing needs a different architecture (e.g. smaller/ring-buffer upload batches or renderer-side texture residency control), not simple yielding or per-texture pre-upload.
+
 ## Not yet verified
 
 - Pixel diff against real client screenshots.
