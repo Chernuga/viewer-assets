@@ -644,6 +644,58 @@ keys in parallel (serial awaits had taken 7.3 s for 17 collision sections).
 After 5 s on the touch path with Auto=8 the same region had read 19/85 columns,
 608,612 blocks and built 54 visible sections with no error overlay.
 
+### Web Worker decoding and cooperative geometry
+
+`viewer/mca-worker.js` is a reusable module worker. The main thread transfers
+the region bytes once; the worker owns the location index and performs all
+column inflate, NBT, palette, packed-long and block-map work off-thread.
+`readIndexedColumnSource()` sends `{type:'read', readerId, entry}` requests and
+receives the decoded column blocks by structured clone. Indexing and every
+column read therefore have zero main-thread decompression/parse time.
+Replacing/clearing an upload releases its worker reader. If Worker construction
+or the worker script fails, `uploadedRegion.reader.localFallback` uses the
+original `viewer/mca.js` functions on the main thread.
+
+Geometry still needs the Three.js material/texture registry on the main
+thread, so face emission is cooperative instead of a second raw worker:
+
+- distinct block model specs for a section are preseeded together (cold JSON
+  fetches stay parallel);
+- cached base keys and position-hash model-variant keys are resolved
+  synchronously, avoiding thousands of per-block Promise hops;
+- visible block info, one-block neighbour info and face emission run in
+  <=5 ms turns with `setTimeout(0)` yields (normal-priority continuations);
+  column-map merge yields every 2,048 blocks when over 4 ms. `yieldToMainThread`
+  deliberately avoids `scheduler.yield()` inside requestIdleCallback because
+  idle-priority continuations waited ~80 ms each in the benchmark;
+- a section becomes atomically visible only after all its material buckets
+  are emitted, so frames never show a half-built section.
+
+Diagnostics: `__regionUploadInfo().regionWorker` is true for worker-decoded
+regions. `__lastBuildInfo.phaseMs` gives `info/neighbor/emit/flush` wall totals
+(including cooperative yields), `recentTimings` lists per-section slice/timing
+data, and `window.__renderFrameStats` records `renderer.render` frames over
+12 ms. `window.__mcaWorker = false` forces the local decode fallback.
+
+Measured on the real `r.-5.0.mca` stream in headless Edge:
+
+- before worker decode: indexed startup snapshot read 4 columns/126,342 blocks
+  and 9 built sections; during continued streaming the run recorded **173
+  long-task entries, many 90-115 ms, max 529 ms** and large requestAnimationFrame
+  gaps;
+- worker decode alone removed NBT/column decode from the main thread
+  (`parseMs` 33 ms for the whole indexed upload, not per column) and the r.0
+  stream had no >50 ms main tasks in a 4-second sample;
+- with worker decode + time-sliced geometry, the final r.-5 5-second sample
+  recorded **8 long-task entries (max 94 ms)** and `render` >12 ms only on the
+  first few upload frames (77, 40, 63, 56 ms; texture/geometry GPU uploads);
+  later streaming frames stayed below 12 ms in that sample. The streaming
+  section count is lower than the unsliced burst because work is now shared
+  with rendered frames (24 built sections / 11 columns / 351,438 blocks at
+  the 5 s mark, ready in ~5.7 s cold or <1 s warm); the points are no 100 ms
+  main-thread build bursts while the view stays responsive. A 1-second fresh
+  r.0 sample had zero long tasks and reached 52 built sections after 3 s.
+
 ### Memory reclamation measurements
 
 On the flat `r.0.0.mca` region with Auto=12 the loaded state was 217 columns,

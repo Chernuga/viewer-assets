@@ -217,6 +217,92 @@ import { LookEngine } from './viewer/movement/input.js?v=3';
 import { MovementEngine } from './viewer/movement/movement.js?v=3';
 import { parseRegionFile, indexRegionFile, readIndexedRegionChunk } from './viewer/mca.js?v=2';
 
+// Region I/O (inflate + NBT + palette decode) runs in a reusable module worker.
+// Only compact structured-clone data crosses back to the main thread.
+let mcaRegionWorker = null;
+let mcaWorkerRequestId = 1;
+let mcaWorkerReaderId = 1;
+const mcaWorkerPending = new Map();
+let mcaWorkerDocuments = 0;
+
+function getMcaRegionWorker() {
+  if (mcaRegionWorker) return mcaRegionWorker;
+  if (typeof Worker === 'undefined' || window.__mcaWorker === false) return null;
+  try {
+    mcaRegionWorker = new Worker(new URL('./viewer/mca-worker.js?v=1', import.meta.url), { type: 'module' });
+    mcaRegionWorker.onmessage = (event) => {
+      const msg = event.data || {};
+      const pending = mcaWorkerPending.get(msg.id);
+      if (!pending) return;
+      mcaWorkerPending.delete(msg.id);
+      if (msg.ok) pending.resolve(msg);
+      else pending.reject(new Error(msg.error || 'MCA worker failed'));
+    };
+    mcaRegionWorker.onerror = (event) => {
+      const err = new Error(event.message || 'MCA worker script error');
+      for (const pending of mcaWorkerPending.values()) pending.reject(err);
+      mcaWorkerPending.clear();
+      mcaRegionWorker = null;
+    };
+  } catch (err) {
+    console.warn('MCA worker unavailable; using main-thread fallback', err);
+    mcaRegionWorker = null;
+  }
+  return mcaRegionWorker;
+}
+
+function mcaWorkerRequest(message, transfer = []) {
+  const worker = getMcaRegionWorker();
+  if (!worker) return Promise.reject(new Error('MCA worker unavailable'));
+  const id = mcaWorkerRequestId++;
+  return new Promise((resolve, reject) => {
+    mcaWorkerPending.set(id, { resolve, reject });
+    worker.postMessage({ ...message, id }, transfer);
+  });
+}
+
+async function indexRegionOnWorker(buffer, regionX, regionZ) {
+  const worker = getMcaRegionWorker();
+  if (!worker) return { ...indexRegionFile(buffer, { regionX, regionZ }), localFallback: true };
+  const readerId = mcaWorkerReaderId++;
+  const copy = buffer.slice(0); // keep the original in case worker indexing fails
+  try {
+    const response = await mcaWorkerRequest({ type: 'index', buffer: copy, regionX, regionZ, readerId }, [copy]);
+    mcaWorkerDocuments++;
+    return {
+      workerId: readerId, entries: response.entries, warnings: response.warnings,
+      regionX: response.regionX, regionZ: response.regionZ,
+    };
+  } catch (err) {
+    console.warn('MCA worker indexing failed; using main-thread fallback', err);
+    return { ...indexRegionFile(buffer, { regionX, regionZ }), localFallback: true };
+  }
+}
+
+async function readIndexedColumnSource(reader, entry) {
+  if (reader.workerId !== undefined) {
+    const response = await mcaWorkerRequest({ type: 'read', readerId: reader.workerId, entry });
+    return response.data;
+  }
+  return readIndexedRegionChunk(reader, entry);
+}
+
+function releaseIndexedRegionReader(reader) {
+  if (!reader || reader.workerId === undefined || !mcaRegionWorker) return;
+  mcaWorkerDocuments = Math.max(0, mcaWorkerDocuments - 1);
+  mcaRegionWorker.postMessage({ type: 'release', readerId: reader.workerId, id: mcaWorkerRequestId++ });
+}
+
+function yieldToMainThread() {
+  // A normal-priority macrotask, not scheduler.yield(): this builder runs in a
+  // requestIdleCallback, and inheriting idle priority for continuations made
+  // each 5 ms slice wait for the next idle window (~80 ms in the benchmark).
+  // setTimeout(0) still ends the task/lets a frame render but resumes promptly.
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+const LAZY_SLICE_BUDGET_MS = 5;
+
+
 const errorOverlay = document.getElementById('errorOverlay');
 function showError(msg) { errorOverlay.style.display = 'block'; errorOverlay.textContent += msg + '\n'; }
 window.addEventListener('error', (e) => showError(`Uncaught: ${e.message}`));
@@ -3395,18 +3481,7 @@ function stateModelCacheKey(blockId, properties) {
 
 const blockstatePositionalVariants = new WeakMap();
 
-async function getBlockModels(blockId, properties, pos, nbt = null, modelCache = null) {
-  if (blockId === 'moving_piston') {
-    const moved = movingPistonMovedState(nbt);
-    if (moved) return getBlockModels(moved[0], moved[1], pos, null, modelCache);
-    return getBlockModels('piston_head', {
-      facing: properties?.facing || 'north',
-      type: properties?.type || 'normal',
-    }, pos, null, modelCache);
-  }
-  const baseCacheKey = modelCache && !nbt ? stateModelCacheKey(blockId, properties) : null;
-  if (baseCacheKey && modelCache.has(baseCacheKey)) return modelCache.get(baseCacheKey);
-  const stateData = await loadBlockstate(blockId);
+function selectBlockStateModelApps(stateData, blockId, properties, pos) {
   const defaults = getDefaultProperties(stateData, blockId.replace('minecraft:', ''));
   const filledProps = { ...defaults, ...properties };
   const modelApps = [];
@@ -3416,7 +3491,6 @@ async function getBlockModels(blockId, properties, pos, nbt = null, modelCache =
       (variant) => Array.isArray(variant) && variant.length > 1));
     blockstatePositionalVariants.set(stateData, positionalVariants);
   }
-
   if (stateData.variants) {
     let best = null, bestScore = -1;
     for (const vk of Object.keys(stateData.variants)) {
@@ -3427,8 +3501,6 @@ async function getBlockModels(blockId, properties, pos, nbt = null, modelCache =
       if (ok) { const score = Object.keys(vProps).length; if (score > bestScore) { bestScore = score; best = stateData.variants[vk]; } }
     }
     if (!best) {
-      // Never silently choose the first variant: for stairs that can be an
-      // inner-left corner. Prefer a straight/default variant instead.
       const entries = Object.entries(stateData.variants);
       const straight = entries.find(([k]) => !k.includes('shape=') || k.includes('shape=straight'));
       best = (straight || entries[0])?.[1];
@@ -3452,9 +3524,28 @@ async function getBlockModels(blockId, properties, pos, nbt = null, modelCache =
       }
     }
   }
+  return { modelApps, positionalVariants };
+}
 
-  const appsCacheKey = modelCache && !nbt ? baseCacheKey + '|' + modelApps.map(
-    (app) => `${app.model},${app.x},${app.y},${app.uvlock ? 1 : 0}`).join(';') : null;
+function lazyModelAppsKey(baseCacheKey, modelApps) {
+  return baseCacheKey + '|' + modelApps.map(
+    (app) => `${app.model},${app.x},${app.y},${app.uvlock ? 1 : 0}`).join(';');
+}
+
+async function getBlockModels(blockId, properties, pos, nbt = null, modelCache = null) {
+  if (blockId === 'moving_piston') {
+    const moved = movingPistonMovedState(nbt);
+    if (moved) return getBlockModels(moved[0], moved[1], pos, null, modelCache);
+    return getBlockModels('piston_head', {
+      facing: properties?.facing || 'north',
+      type: properties?.type || 'normal',
+    }, pos, null, modelCache);
+  }
+  const baseCacheKey = modelCache && !nbt ? stateModelCacheKey(blockId, properties) : null;
+  if (baseCacheKey && modelCache.has(baseCacheKey)) return modelCache.get(baseCacheKey);
+  const stateData = await loadBlockstate(blockId);
+  const { modelApps, positionalVariants } = selectBlockStateModelApps(stateData, blockId, properties, pos);
+  const appsCacheKey = modelCache && !nbt ? lazyModelAppsKey(baseCacheKey, modelApps) : null;
   if (appsCacheKey && modelCache.has(appsCacheKey)) return modelCache.get(appsCacheKey);
 
   const result = [];
@@ -3711,6 +3802,28 @@ async function makeLazyBlockInfo(state, posKey) {
   return { id: meta.id, pos, entries, properties: meta.props, nbt: meta.nbt, stateKey: meta.stateKey };
 }
 
+function makeCachedLazyBlockInfo(state, posKey) {
+  const meta = lazySpecMeta(state, state.blocks.get(posKey));
+  if (meta.stateKey === undefined || meta.nbt || meta.id === 'moving_piston' || !state.modelCache) return null;
+  const cacheKey = stateModelCacheKey(meta.id, meta.props);
+  let entries;
+  if (state.modelCache.has(cacheKey)) {
+    entries = state.modelCache.get(cacheKey);
+  } else {
+    const stateData = blockstateCache.get(meta.id.replace('minecraft:', ''));
+    if (!stateData) return null;
+    const pos = lazyParsePosition(posKey);
+    const { modelApps } = selectBlockStateModelApps(stateData, meta.id, meta.props, pos);
+    const appsKey = lazyModelAppsKey(cacheKey, modelApps);
+    if (!state.modelCache.has(appsKey)) return null;
+    entries = state.modelCache.get(appsKey);
+  }
+  return {
+    id: meta.id, pos: lazyParsePosition(posKey), entries,
+    properties: meta.props, nbt: meta.nbt, stateKey: meta.stateKey,
+  };
+}
+
 function lazyIsOpaqueCube(info) {
   return !isShaderBlock(info.id) && !isTranslucentBlock(info.id) &&
     !isCutoutBlock(info.id) && entriesAreOpaqueCube(info.entries);
@@ -3822,16 +3935,70 @@ function queueLazyCollisionCoverage(state) {
 
 async function buildLazyUploadSection(state, sec) {
   if (state.cancelled || lazyUpload !== state || sec.built) return null;
+  const collisionStart = performance.now();
   await ensureLazyCollisionSection(state, sec);
+  const collisionPhaseMs = performance.now() - collisionStart;
   if (state.cancelled || lazyUpload !== state) return null;
   const t0 = performance.now();
   try {
     const curKeys = sec.blockKeys;
     const currentSet = new Set(curKeys);
-    const infoRes = await mapWithConcurrency(curKeys, state.concurrency, async (key) => makeLazyBlockInfo(state, key));
+    const neighborKeys = new Set();
+    for (const key of curKeys) {
+      const p = lazyParsePosition(key);
+      for (const [dx, dy, dz] of LAZY_DIRECTIONS) {
+        const nk = `${p.x + dx},${p.y + dy},${p.z + dz}`;
+        if (!currentSet.has(nk) && state.blocks.has(nk)) neighborKeys.add(nk);
+      }
+    }
+    // Start all distinct block-model requests together (cold assets stay
+    // parallel), then resolve the per-position block infos from that warm cache
+    // in time-sliced batches below.
+    const specSeeds = new Map();
+    for (const key of curKeys) {
+      const spec = state.blocks.get(key);
+      if (!specSeeds.has(spec)) specSeeds.set(spec, key);
+    }
+    for (const key of neighborKeys) {
+      const spec = state.blocks.get(key);
+      if (!specSeeds.has(spec)) specSeeds.set(spec, key);
+    }
+    const seedStart = performance.now();
+    await mapWithConcurrency([...specSeeds.values()], state.concurrency, async (key) => makeLazyBlockInfo(state, key));
+    const seedDone = performance.now();
     if (state.cancelled || lazyUpload !== state) { materialBuckets.clear(); return null; }
-    for (const e of infoRes.errors) showError(`Failed to resolve ${e.item}: ${e.error.message}`);
-    const infos = infoRes.results.filter(Boolean);
+    // Time-sliced model resolution and face emission: the section stays the
+    // unit of atomic visibility, but its CPU work is broken into <=5 ms turns
+    // so streaming a new chunk cannot block rendering for a whole frame budget.
+    let sliceLast = performance.now();
+    const infos = [];
+    let syncInfoCount = 0, asyncInfoCount = 0;
+    let infoYields = 0, infoMaxBatchMs = 0;
+    const infoBatch = 128;
+    for (let i = 0; i < curKeys.length; i += infoBatch) {
+      const batchClock = performance.now();
+      const pendingKeys = [];
+      for (const key of curKeys.slice(i, i + infoBatch)) {
+        const info = makeCachedLazyBlockInfo(state, key);
+        if (info) { infos.push(info); syncInfoCount++; } else {
+          pendingKeys.push(key);
+          const missId = lazySpecMeta(state, state.blocks.get(key)).id;
+          state._missCounts ||= new Map();
+          state._missCounts.set(missId, (state._missCounts.get(missId) || 0) + 1);
+        }
+      }
+      if (pendingKeys.length) {
+        asyncInfoCount += pendingKeys.length;
+        const infoRes = await mapWithConcurrency(pendingKeys, state.concurrency,
+          async (key) => makeLazyBlockInfo(state, key));
+        if (state.cancelled || lazyUpload !== state) { materialBuckets.clear(); return null; }
+        for (const e of infoRes.errors) showError(`Failed to resolve ${e.item}: ${e.error.message}`);
+        for (const info of infoRes.results) if (info) infos.push(info);
+      }
+      infoMaxBatchMs = Math.max(infoMaxBatchMs, performance.now() - batchClock);
+      if (performance.now() - sliceLast >= LAZY_SLICE_BUDGET_MS) { infoYields++; await yieldToMainThread(); sliceLast = performance.now(); }
+    }
+    const infoDone = performance.now();
 
     const blockInfo = new Map();
     const opaquePositions = new Set();
@@ -3845,39 +4012,49 @@ async function buildLazyUploadSection(state, sec) {
     };
     for (const info of infos) classify(info);
 
-    // collectBlockFaces culls a face against the adjacent block, including the
-    // one-block shell in a neighbouring section. Resolve that shell too so a
-    // section can be meshed correctly without waiting for its neighbours.
-    const neighborKeys = new Set();
-    for (const key of curKeys) {
-      const p = lazyParsePosition(key);
-      for (const [dx, dy, dz] of LAZY_DIRECTIONS) {
-        const nk = `${p.x + dx},${p.y + dy},${p.z + dz}`;
-        if (!currentSet.has(nk) && state.blocks.has(nk)) neighborKeys.add(nk);
+    const neighborArray = [...neighborKeys];
+    sliceLast = performance.now();
+    for (let i = 0; i < neighborArray.length; i += infoBatch) {
+      const pendingKeys = [];
+      for (const key of neighborArray.slice(i, i + infoBatch)) {
+        const info = makeCachedLazyBlockInfo(state, key);
+        if (info) classify(info); else pendingKeys.push(key);
       }
+      if (pendingKeys.length) {
+        const neighborRes = await mapWithConcurrency(pendingKeys, state.concurrency,
+          async (key) => makeLazyBlockInfo(state, key));
+        if (state.cancelled || lazyUpload !== state) { materialBuckets.clear(); return null; }
+        for (const e of neighborRes.errors) showError(`Failed to resolve neighbour ${e.item}: ${e.error.message}`);
+        for (const info of neighborRes.results) if (info) classify(info);
+      }
+      if (performance.now() - sliceLast >= LAZY_SLICE_BUDGET_MS) { await yieldToMainThread(); sliceLast = performance.now(); }
     }
-    const neighborRes = await mapWithConcurrency([...neighborKeys], state.concurrency,
-      async (key) => makeLazyBlockInfo(state, key));
-    if (state.cancelled || lazyUpload !== state) { materialBuckets.clear(); return null; }
-    for (const e of neighborRes.errors) showError(`Failed to resolve neighbour ${e.item}: ${e.error.message}`);
-    for (const info of neighborRes.results.filter(Boolean)) classify(info);
+    const neighborDone = performance.now();
 
     let skipped = 0;
-    const emitRes = await mapWithConcurrency(infos, state.concurrency, async (info) => {
+    sliceLast = performance.now();
+    for (const info of infos) {
+      if (state.cancelled || lazyUpload !== state) { materialBuckets.clear(); return null; }
       const key = `${info.pos.x},${info.pos.y},${info.pos.z}`;
       if (opaquePositions.has(key) && !blockEntityModels[info.id.replace('minecraft:', '')]) {
         let buried = true;
         for (const [dx, dy, dz] of LAZY_DIRECTIONS) {
           if (!opaquePositions.has(`${info.pos.x + dx},${info.pos.y + dy},${info.pos.z + dz}`)) { buried = false; break; }
         }
-        if (buried) { skipped++; return; }
+        if (buried) { skipped++; continue; }
       }
-      await collectBlockFaces(info, opaquePositions, fluidPositions, blockInfo);
-    });
+      try {
+        await collectBlockFaces(info, opaquePositions, fluidPositions, blockInfo);
+      } catch (err) {
+        showError(`Failed to place ${info.id}: ${err?.message || err}`);
+      }
+      if (performance.now() - sliceLast >= LAZY_SLICE_BUDGET_MS) { await yieldToMainThread(); sliceLast = performance.now(); }
+    }
     if (state.cancelled || lazyUpload !== state) { materialBuckets.clear(); return null; }
-    for (const e of emitRes.errors) showError(`Failed to place ${e.item.id}: ${e.error.message}`);
+    const emitDone = performance.now();
 
     const stats = flushBuckets({ engineBatches: state.engineBatches, updateOverlay: false, log: false });
+    const flushDone = performance.now();
     // OIT needs every opaque batch, but there is no reason to re-upload that
     // whole depth set for batches that contain no honey/slime at all.
     if (blockOverlay && state.engineBatches.transparent.length) blockOverlay.setWorld(state.engineBatches);
@@ -3888,6 +4065,29 @@ async function buildLazyUploadSection(state, sec) {
     state.meshCount += stats.meshCount;
     state.faceCount += stats.totalFaces;
     state.builtMs += performance.now() - t0;
+    state.phaseMs ||= { info: 0, neighbor: 0, emit: 0, flush: 0 };
+    state.phaseMs.info += infoDone - t0;
+    state.phaseMs.neighbor += neighborDone - infoDone;
+    state.phaseMs.emit += emitDone - neighborDone;
+    state.phaseMs.flush += flushDone - emitDone;
+    state.recentTimings ||= [];
+    const sectionTotalMs = performance.now() - t0;
+    if (sectionTotalMs + collisionPhaseMs > 25) {
+      state.recentTimings.push({
+        key: sec.key, keys: curKeys.length, start: Math.round(t0),
+        infoAt: Math.round(infoDone), neighborAt: Math.round(neighborDone),
+        emitAt: Math.round(emitDone), flushAt: Math.round(flushDone),
+        seedMs: Math.round(seedDone - seedStart), uniqueSpecs: specSeeds.size,
+        infoSeqMs: Math.round(infoDone - seedDone), infoSync: syncInfoCount, infoAsync: asyncInfoCount,
+        missTop: state._missCounts ? [...state._missCounts].sort((a,b)=>b[1]-a[1]).slice(0,5) : [],
+        infoYields, infoMaxBatchMs: Math.round(infoMaxBatchMs),
+        totalMs: Math.round(sectionTotalMs + collisionPhaseMs),
+        collisionMs: Math.round(collisionPhaseMs), infoMs: Math.round(infoDone - t0),
+        neighborMs: Math.round(neighborDone - infoDone), emitMs: Math.round(emitDone - neighborDone),
+        flushMs: Math.round(flushDone - emitDone),
+      });
+      if (state.recentTimings.length > 80) state.recentTimings.shift();
+    }
     reflectionDirty = true;
     return { skipped, ...stats };
   } catch (err) {
@@ -3926,6 +4126,8 @@ function updateLazyBuildInfo(state) {
     parseMs: Math.round(state.parseMs || 0), collisionMs: Math.round(state.collisionMs || 0),
     collisionSections: state.collisionBuiltSections,
     preloadMs: 0, initialMs: Math.round(state.initialMs || 0),
+    phaseMs: state.phaseMs ? Object.fromEntries(Object.entries(state.phaseMs).map(([k, v]) => [k, Math.round(v)])) : null,
+    recentTimings: state.recentTimings ? state.recentTimings.slice(-20) : null,
     meshCount: state.meshCount, faceCount: state.faceCount,
     complete: state.indexed
       ? state.builtSections >= state.sections.size && state.columnsLoaded >= state.columns.size
@@ -4148,7 +4350,7 @@ async function loadIndexedLazyColumn(state, col) {
   if (!col || col.loaded || col.loading) return 0;
   col.loading = true;
   try {
-    const data = await readIndexedRegionChunk(state.reader, col.entry);
+    const data = await readIndexedColumnSource(state.reader, col.entry);
     if (state.cancelled || lazyUpload !== state) { col.loading = false; return 0; }
     if (Number.isFinite(data.xPos) && (data.xPos !== col.cx || data.zPos !== col.cz)) {
       throw new Error(`Chunk coordinates ${data.xPos},${data.zPos} do not match region slot ${col.entry.slot} ` +
@@ -4156,6 +4358,7 @@ async function loadIndexedLazyColumn(state, col) {
     }
     state.columnsLoaded++;
     let added = 0;
+    let mergeLast = performance.now();
     for (const [key, spec] of data.blocks) {
       state.blocks.set(key, spec);
       const p = lazyParsePosition(key);
@@ -4176,6 +4379,11 @@ async function loadIndexedLazyColumn(state, col) {
       }
       sec.blockKeys.push(key);
       added++;
+      if ((added & 2047) === 0 && performance.now() - mergeLast >= 4) {
+        await yieldToMainThread();
+        mergeLast = performance.now();
+        if (state.cancelled || lazyUpload !== state) { col.loading = false; return 0; }
+      }
     }
     if (added) {
       state.columnsWithBlocks++;
@@ -4457,7 +4665,9 @@ async function parseAndBuildRegionUpload({ name, size, buffer, regionX, regionZ,
   });
   result.parseMs = performance.now() - parseStart;
   if (result.warnings.length) console.warn(`MCA ${name}:`, result.warnings);
+  const oldIndexedReader = uploadedRegion?.indexed ? uploadedRegion.reader : null;
   await pauseLazyUploadForSwap();
+  releaseIndexedRegionReader(oldIndexedReader);
   uploadedRegion = {
     name, blocks: result.blocks, bounds: result.bounds, stats: result,
     acceptedLarge, parseMs: result.parseMs,
@@ -4487,9 +4697,11 @@ async function parseAndBuildRegionUpload({ name, size, buffer, regionX, regionZ,
 
 async function parseAndBuildIndexedRegionUpload({ name, size, buffer, regionX, regionZ }) {
   const indexStart = performance.now();
-  const reader = indexRegionFile(buffer, { regionX, regionZ });
+  const oldReader = uploadedRegion?.indexed ? uploadedRegion.reader : null;
+  const reader = await indexRegionOnWorker(buffer, regionX, regionZ);
   if (!reader.entries.length) throw new Error('No chunks found in this region file');
   await pauseLazyUploadForSwap();
+  releaseIndexedRegionReader(oldReader);
   uploadedRegion = {
     name, indexed: true, reader, blocks: new Map(), bounds: null,
     parseMs: performance.now() - indexStart, acceptedLarge: false,
@@ -4571,6 +4783,7 @@ async function loadPendingRegionAnyway() {
 async function clearUploadedRegion() {
   if (regionUploadBusy || (!uploadedRegion && !pendingLargeUpload)) return;
   await pauseLazyUploadForSwap();
+  if (uploadedRegion?.indexed) releaseIndexedRegionReader(uploadedRegion.reader);
   pendingLargeUpload = null;
   uploadedRegion = null;
   setRegionStatus('');
@@ -8306,7 +8519,15 @@ function animate() {
     sortTranslucentFaces();
   }
   renderer.resetState();
+  const renderStart = performance.now();
   renderer.render(scene, camera);
+  const renderElapsed = performance.now() - renderStart;
+  if (!window.__renderFrameStats) window.__renderFrameStats = { max: 0, over12: [] };
+  if (renderElapsed > window.__renderFrameStats.max) window.__renderFrameStats.max = renderElapsed;
+  if (renderElapsed > 12) {
+    window.__renderFrameStats.over12.push({ t: Math.round(renderStart), ms: Math.round(renderElapsed) });
+    if (window.__renderFrameStats.over12.length > 80) window.__renderFrameStats.over12.shift();
+  }
   updateOcclusionCulling();
   evictExpiredIndexedColumns(lazyUpload);
   queueLazyUploadWork();
@@ -9033,6 +9254,7 @@ window.__regionUploadInfo = () => {
   return {
     name: uploadedRegion.name, bounds: uploadedRegion.bounds ? { ...uploadedRegion.bounds } : null,
     indexed,
+    regionWorker: indexed ? uploadedRegion.reader.workerId !== undefined : false,
     chunks: indexed ? readerChunkCount(uploadedRegion) : uploadedRegion.stats.chunksRead,
     chunksSkipped: uploadedRegion.stats.chunksSkipped,
     sections: indexed ? (l ? l.sections.size : 0) : uploadedRegion.stats.sections,
